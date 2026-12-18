@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { Phone, TrendingUp, UserPlus, Users } from "lucide-react";
+import { NicheAnalyticsPanel } from "@/components/admin/niche-analytics";
 import { PageHeader } from "@/components/common/page-header";
 import { PageSkeleton } from "@/components/common/skeletons";
 import { StatCard } from "@/components/common/stat-card";
@@ -9,19 +10,19 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireAdmin } from "@/lib/auth/session";
-import { getTeamPerformance } from "@/lib/leads/queries";
+import { getNicheAnalytics, getTeamPerformance } from "@/lib/leads/queries";
 import { formatDateIST, todayIST } from "@/lib/utils/dates";
 import { cn } from "@/lib/utils/cn";
 
-export const metadata: Metadata = { title: "Team performance" };
+export const metadata: Metadata = { title: "Team & niches" };
 export const dynamic = "force-dynamic";
 
 export default function TeamPage() {
   return (
     <>
       <PageHeader
-        title="Team performance"
-        description="Admin-only daily calling, lead creation and update activity by teammate (Asia/Kolkata)."
+        title="Team & niches"
+        description="Admin-only calling scorecard, niche analytics, and pitch guidance (Asia/Kolkata)."
       />
       <Suspense fallback={<PageSkeleton />}>
         <TeamContent />
@@ -33,7 +34,10 @@ export default function TeamPage() {
 async function TeamContent() {
   const { membership } = await requireAdmin();
   const day = todayIST();
-  const snap = await getTeamPerformance(membership.workspace_id, day);
+  const [snap, niches] = await Promise.all([
+    getTeamPerformance(membership.workspace_id, day),
+    getNicheAnalytics(membership.workspace_id),
+  ]);
 
   return (
     <div className="space-y-5">
@@ -131,9 +135,11 @@ async function TeamContent() {
         <HintCard
           icon={Users}
           title="Assigned pipeline"
-          body="Active (non-archived) leads currently assigned to them, plus Interested and Won subsets."
+          body="Active (non-archived, not trashed) leads currently assigned to them, plus Interested and Won subsets."
         />
       </div>
+
+      <NicheAnalyticsPanel data={niches} />
     </div>
   );
 }

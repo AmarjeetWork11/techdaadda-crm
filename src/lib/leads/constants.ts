@@ -7,6 +7,7 @@ import {
   GitBranch,
   LayoutDashboard,
   Settings,
+  Trash2,
   TrendingUp,
   Upload,
   Users,
@@ -22,6 +23,9 @@ export interface NavItem {
   roles?: readonly UserRole[];
 }
 
+/** Soft-deleted leads are kept this many days before hard purge. */
+export const DELETED_LEAD_RETENTION_DAYS = 15;
+
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/overview", label: "Overview", icon: LayoutDashboard },
   { href: "/leads", label: "All Leads", icon: Users },
@@ -31,7 +35,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/quotations", label: "Quotations", icon: FileText },
   { href: "/payments", label: "Payments", icon: BadgeIndianRupee },
   { href: "/import", label: "CSV Import & Export", icon: Upload, roles: ["ADMIN"] },
-  { href: "/team", label: "Team performance", icon: TrendingUp, roles: ["ADMIN"] },
+  { href: "/team", label: "Team & niches", icon: TrendingUp, roles: ["ADMIN"] },
+  { href: "/deleted-leads", label: "Deleted leads", icon: Trash2, roles: ["ADMIN"] },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings, roles: ["ADMIN"] },
 ] as const;

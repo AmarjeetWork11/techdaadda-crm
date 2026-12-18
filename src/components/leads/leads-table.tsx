@@ -113,7 +113,7 @@ export function LeadsTable({
         toast.error(res.error);
         return;
       }
-      toast.success(`Deleted ${res.data.business_name}`);
+      toast.success(`Moved ${res.data.business_name} to trash`);
       if (onDeleted) onDeleted(target.id);
       else router.refresh();
     });
@@ -315,9 +315,10 @@ export function LeadsTable({
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleteTarget?.business_name}?</AlertDialogTitle>
+            <AlertDialogTitle>Move {deleteTarget?.business_name} to trash?</AlertDialogTitle>
             <AlertDialogDescription>
-              Permanently removes this lead and its quotes/payments from the database. This cannot be undone.
+              The lead leaves active lists and goes to Deleted leads for 15 days. You can restore it there. After 15 days
+              it is removed from the database automatically (quotes and payments go with it).
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -330,7 +331,7 @@ export function LeadsTable({
                 confirmDelete();
               }}
             >
-              {savingId === deleteTarget?.id ? "Deleting…" : "Delete permanently"}
+              {savingId === deleteTarget?.id ? "Moving…" : "Move to trash"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

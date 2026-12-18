@@ -198,6 +198,7 @@ export async function exportLeadsCsv(filters?: {
     .limit(10000);
 
   if (!filters?.includeArchived) query = query.is("archived_at", null);
+  query = query.is("deleted_at", null);
   if (filters?.callStatus) query = query.eq("call_status", filters.callStatus);
   if (filters?.search) {
     const q = `%${filters.search}%`;

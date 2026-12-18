@@ -543,7 +543,7 @@ function AdminActions({
         toast.error(res.error);
         return;
       }
-      toast.success(`Deleted ${res.data.business_name}`);
+      toast.success(`Moved ${res.data.business_name} to trash`);
       setConfirmDelete(false);
       setDeleteConfirmText("");
       onDeleted(lead.id);
@@ -582,7 +582,7 @@ function AdminActions({
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        Archive hides the lead (recoverable). Delete permanently removes it and its quotes/payments.
+        Archive hides the lead (recoverable). Delete moves it to trash for 15 days, then removes it automatically.
       </p>
 
       <AlertDialog open={confirmArchive} onOpenChange={setConfirmArchive}>
@@ -618,10 +618,10 @@ function AdminActions({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {lead.business_name} forever?</AlertDialogTitle>
+            <AlertDialogTitle>Move {lead.business_name} to trash?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the lead from the database, including quotations and payments for this lead. This
-              cannot be undone. Type the business name to confirm.
+              The lead leaves active lists for 15 days. Restore anytime from Deleted leads. After 15 days it is removed
+              from the database (quotes and payments included). Type the business name to confirm.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-1.5 py-1">
@@ -644,7 +644,7 @@ function AdminActions({
                 onDelete();
               }}
             >
-              {pending ? "Deleting…" : "Delete permanently"}
+              {pending ? "Moving…" : "Move to trash"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

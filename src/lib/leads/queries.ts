@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
-import { DEFAULT_PAGE_SIZE } from "@/lib/leads/constants";
+import { DEFAULT_PAGE_SIZE, DELETED_LEAD_RETENTION_DAYS } from "@/lib/leads/constants";
 import { prioritySortKey } from "@/lib/leads/status";
 import { istDayRange, todayIST } from "@/lib/utils/dates";
 import type {
@@ -52,10 +52,12 @@ export async function listLeads(workspaceId: string, filters: LeadFilters = {}) 
   let query = supabase
     .from("leads")
     .select(
-      "id, workspace_id, legacy_id, business_name, city_state, city, state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, category, website_status, next_followup_at, last_call_at, updated_at, created_at, archived_at, version, notes",
-      { count: "exact" },
+      // Keep list select lean — notes/pitch load only in lead detail.
+      "id, workspace_id, legacy_id, business_name, city_state, city, state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, category, website_status, next_followup_at, last_call_at, updated_at, created_at, archived_at, deleted_at, version",
+      { count: "estimated" },
     )
-    .eq("workspace_id", workspaceId);
+    .eq("workspace_id", workspaceId)
+    .is("deleted_at", null);
 
   if (!filters.archived) query = query.is("archived_at", null);
   else query = query.not("archived_at", "is", null);
@@ -202,6 +204,7 @@ export async function getPriorityLeads(workspaceId: string, limit = 50) {
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .not("call_status", "in", '("Lost","Do not contact","Invalid number")')
     .order("updated_at", { ascending: false })
     .limit(500);
@@ -230,6 +233,7 @@ export async function getFollowUpGroups(workspaceId: string) {
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .not("call_status", "in", '("Lost","Do not contact","Invalid number","Won")')
     .not("next_followup_at", "is", null)
     .order("next_followup_at", { ascending: true })
@@ -251,6 +255,7 @@ export async function getPipelineBreakdown(workspaceId: string) {
     .select("call_status")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .limit(10000);
   if (error) throw new Error(error.message);
 
@@ -268,6 +273,7 @@ export async function getLeadsByState(workspaceId: string) {
     .select("state, city_state")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .limit(10000);
   if (error) throw new Error(error.message);
 
@@ -373,6 +379,7 @@ export const listCategories = cache(async (workspaceId: string): Promise<string[
     .select("category")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .not("category", "is", null)
     .limit(5000);
   if (error) throw new Error(error.message);
@@ -392,6 +399,7 @@ export const listStates = cache(async (workspaceId: string): Promise<string[]> =
     .select("state")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .not("state", "is", null)
     .limit(5000);
   if (error) throw new Error(error.message);
@@ -415,6 +423,7 @@ async function findDuplicateLeadIds(
     .eq("workspace_id", workspaceId)
     .limit(10000);
   query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
+  query = query.is("deleted_at", null);
 
   const { data, error } = await query;
   if (error) throw new Error(error.message);
@@ -455,6 +464,7 @@ export async function listLeadOptions(
     .select("id, business_name, city_state, call_status")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
+    .is("deleted_at", null)
     .order("business_name", { ascending: true })
     .limit(2000);
   if (opts.assignedTo) query = query.eq("assigned_to", opts.assignedTo);
@@ -554,12 +564,14 @@ export async function getTeamPerformance(
         .select("assigned_to")
         .eq("workspace_id", workspaceId)
         .is("archived_at", null)
+        .is("deleted_at", null)
         .not("assigned_to", "is", null)
         .limit(10000),
       supabase
         .from("leads")
         .select("created_by")
         .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
         .gte("created_at", start)
         .lt("created_at", end)
         .limit(10000),
@@ -567,6 +579,7 @@ export async function getTeamPerformance(
         .from("leads")
         .select("created_by")
         .eq("workspace_id", workspaceId)
+        .is("deleted_at", null)
         .not("created_by", "is", null)
         .limit(10000),
       supabase
@@ -581,6 +594,7 @@ export async function getTeamPerformance(
         .select("assigned_to")
         .eq("workspace_id", workspaceId)
         .is("archived_at", null)
+        .is("deleted_at", null)
         .eq("call_status", "Won")
         .not("assigned_to", "is", null)
         .limit(10000),
@@ -589,6 +603,7 @@ export async function getTeamPerformance(
         .select("assigned_to")
         .eq("workspace_id", workspaceId)
         .is("archived_at", null)
+        .is("deleted_at", null)
         .eq("call_status", "Interested")
         .not("assigned_to", "is", null)
         .limit(10000),
@@ -658,6 +673,98 @@ export async function getTeamPerformance(
       leadsCreatedToday: memberStats.reduce((s, m) => s + m.leadsCreatedToday, 0),
       statusUpdatesToday: memberStats.reduce((s, m) => s + m.statusUpdatesToday, 0),
       assignedActive: memberStats.reduce((s, m) => s + m.assignedActive, 0),
+    },
+  };
+}
+
+export type DeletedLeadRow = Pick<
+  Lead,
+  | "id"
+  | "business_name"
+  | "city_state"
+  | "public_phone"
+  | "call_status"
+  | "category"
+  | "starting_price_inr"
+  | "deleted_at"
+  | "deleted_by"
+  | "source_caller"
+  | "updated_at"
+>;
+
+/** Admin trash list. Runs retention purge first so expired rows disappear automatically. */
+export async function listDeletedLeads(workspaceId: string, limit = 200) {
+  const supabase = await createClient();
+  await supabase.rpc("purge_soft_deleted_leads", { p_retention_days: DELETED_LEAD_RETENTION_DAYS });
+
+  const { data, error } = await supabase
+    .from("leads")
+    .select(
+      "id, business_name, city_state, public_phone, call_status, category, starting_price_inr, deleted_at, deleted_by, source_caller, updated_at",
+    )
+    .eq("workspace_id", workspaceId)
+    .not("deleted_at", "is", null)
+    .order("deleted_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as DeletedLeadRow[];
+}
+
+export interface NicheStat {
+  niche: string;
+  total: number;
+  interested: number;
+  won: number;
+  lost: number;
+  untouched: number;
+  with_pitch: number;
+  with_script: number;
+  avg_price: number | null;
+}
+
+export interface NicheAnalytics {
+  niches: NicheStat[];
+  totals: {
+    active: number;
+    with_pitch: number;
+    with_script: number;
+    missing_pitch: number;
+    missing_script: number;
+    missing_category: number;
+  };
+}
+
+/** Admin niche + pitch coverage snapshot for coaching guidance. */
+export async function getNicheAnalytics(workspaceId: string): Promise<NicheAnalytics> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("workspace_niche_analytics", {
+    p_workspace_id: workspaceId,
+  });
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as {
+    niches?: Array<Record<string, unknown>>;
+    totals?: Record<string, unknown>;
+  };
+  const n = (v: unknown) => Number(v ?? 0) || 0;
+  return {
+    niches: (raw.niches ?? []).map((row) => ({
+      niche: String(row.niche ?? "(Uncategorized)"),
+      total: n(row.total),
+      interested: n(row.interested),
+      won: n(row.won),
+      lost: n(row.lost),
+      untouched: n(row.untouched),
+      with_pitch: n(row.with_pitch),
+      with_script: n(row.with_script),
+      avg_price: row.avg_price == null ? null : n(row.avg_price),
+    })),
+    totals: {
+      active: n(raw.totals?.active),
+      with_pitch: n(raw.totals?.with_pitch),
+      with_script: n(raw.totals?.with_script),
+      missing_pitch: n(raw.totals?.missing_pitch),
+      missing_script: n(raw.totals?.missing_script),
+      missing_category: n(raw.totals?.missing_category),
     },
   };
 }

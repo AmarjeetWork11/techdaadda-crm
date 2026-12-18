@@ -178,8 +178,8 @@ export async function archiveLead(leadId: string, archive: boolean): Promise<Act
 }
 
 /**
- * Permanently deletes a lead (admin only). Cascades quotations/payments;
- * activity rows keep a workspace audit trail with lead_id cleared.
+ * Soft-deletes a lead into the admin trash (15-day retention). Admin only.
+ * Quotes/payments stay attached until the purge hard-deletes the row.
  */
 export async function deleteLead(leadId: string): Promise<ActionResult<{ id: string; business_name: string }>> {
   const id = z.string().uuid().safeParse(leadId);
@@ -187,16 +187,31 @@ export async function deleteLead(leadId: string): Promise<ActionResult<{ id: str
 
   const { user, membership } = await requireAdmin();
   const supabase = await createClient();
+  const deletedAt = new Date().toISOString();
 
   const { data: existing, error: fetchError } = await supabase
     .from("leads")
-    .select("id, business_name, legacy_id, call_status, public_phone, city_state")
+    .select("id, business_name, legacy_id, call_status, public_phone, city_state, deleted_at")
     .eq("id", id.data)
     .eq("workspace_id", membership.workspace_id)
     .maybeSingle();
 
   if (fetchError) return { ok: false, error: fetchError.message };
   if (!existing) return { ok: false, error: "Lead not found" };
+  if (existing.deleted_at) return { ok: false, error: "Lead is already in the trash" };
+
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      deleted_at: deletedAt,
+      deleted_by: user.id,
+      updated_by: user.id,
+    })
+    .eq("id", existing.id)
+    .eq("workspace_id", membership.workspace_id)
+    .is("deleted_at", null);
+
+  if (error) return { ok: false, error: error.message };
 
   await supabase.from("lead_activities").insert({
     workspace_id: membership.workspace_id,
@@ -210,7 +225,85 @@ export async function deleteLead(leadId: string): Promise<ActionResult<{ id: str
       public_phone: existing.public_phone,
       city_state: existing.city_state,
     },
-    note: `Permanently deleted ${existing.business_name}`,
+    note: `Moved ${existing.business_name} to trash (auto-purge after 15 days)`,
+  });
+
+  revalidatePath("/leads");
+  revalidatePath("/deleted-leads");
+  revalidatePath("/overview");
+  revalidatePath("/priority");
+  revalidatePath("/follow-ups");
+  revalidatePath("/pipeline");
+  revalidatePath("/activity");
+  revalidatePath("/team");
+
+  return { ok: true, data: { id: existing.id, business_name: existing.business_name } };
+}
+
+/** Restore a soft-deleted lead from the admin trash. */
+export async function restoreDeletedLead(leadId: string): Promise<ActionResult<Lead>> {
+  const id = z.string().uuid().safeParse(leadId);
+  if (!id.success) return { ok: false, error: "Invalid lead" };
+
+  const { user, membership } = await requireAdmin();
+  const supabase = await createClient();
+
+  const { data, error } = await supabase
+    .from("leads")
+    .update({
+      deleted_at: null,
+      deleted_by: null,
+      updated_by: user.id,
+    })
+    .eq("id", id.data)
+    .eq("workspace_id", membership.workspace_id)
+    .not("deleted_at", "is", null)
+    .select("*")
+    .single();
+
+  if (error) return { ok: false, error: error.message };
+
+  await supabase.from("lead_activities").insert({
+    workspace_id: membership.workspace_id,
+    lead_id: data.id,
+    actor_user_id: user.id,
+    action_type: "lead_restored_from_trash",
+    note: `Restored ${data.business_name} from trash`,
+  });
+
+  revalidatePath("/leads");
+  revalidatePath("/deleted-leads");
+  revalidatePath("/overview");
+  revalidatePath("/team");
+  return { ok: true, data: data as Lead };
+}
+
+/** Immediately hard-delete a trashed lead (admin). Cascades quotes/payments. */
+export async function permanentlyDeleteLead(
+  leadId: string,
+): Promise<ActionResult<{ id: string; business_name: string }>> {
+  const id = z.string().uuid().safeParse(leadId);
+  if (!id.success) return { ok: false, error: "Invalid lead" };
+
+  const { user, membership } = await requireAdmin();
+  const supabase = await createClient();
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("leads")
+    .select("id, business_name, deleted_at")
+    .eq("id", id.data)
+    .eq("workspace_id", membership.workspace_id)
+    .maybeSingle();
+
+  if (fetchError) return { ok: false, error: fetchError.message };
+  if (!existing?.deleted_at) return { ok: false, error: "Lead is not in the trash" };
+
+  await supabase.from("lead_activities").insert({
+    workspace_id: membership.workspace_id,
+    lead_id: existing.id,
+    actor_user_id: user.id,
+    action_type: "lead_purged",
+    note: `Permanently deleted ${existing.business_name} from trash`,
   });
 
   const { error } = await supabase
@@ -221,16 +314,21 @@ export async function deleteLead(leadId: string): Promise<ActionResult<{ id: str
 
   if (error) return { ok: false, error: error.message };
 
-  revalidatePath("/leads");
-  revalidatePath("/overview");
-  revalidatePath("/priority");
-  revalidatePath("/follow-ups");
-  revalidatePath("/pipeline");
+  revalidatePath("/deleted-leads");
   revalidatePath("/activity");
-  revalidatePath("/quotations");
-  revalidatePath("/payments");
-
   return { ok: true, data: { id: existing.id, business_name: existing.business_name } };
+}
+
+/** Purge trash older than retention (also runs when opening Deleted leads). */
+export async function purgeExpiredDeletedLeads(): Promise<ActionResult<{ purged: number }>> {
+  await requireAdmin();
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("purge_soft_deleted_leads", {
+    p_retention_days: 15,
+  });
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/deleted-leads");
+  return { ok: true, data: { purged: Number(data ?? 0) || 0 } };
 }
 
 /** Fast lead drawer load — avoids re-fetching the full leads list when opening a row. */

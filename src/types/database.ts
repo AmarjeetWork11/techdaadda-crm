@@ -91,6 +91,8 @@ export interface Lead {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
 }
 
 export type LeadActivityAction =
@@ -101,6 +103,9 @@ export type LeadActivityAction =
   | "followup_updated"
   | "lead_archived"
   | "lead_restored"
+  | "lead_deleted"
+  | "lead_restored_from_trash"
+  | "lead_purged"
   | "call_logged"
   | (string & {});
 
