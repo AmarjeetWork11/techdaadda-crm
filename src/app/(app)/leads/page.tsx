@@ -1,0 +1,178 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Suspense } from "react";
+import { Users } from "lucide-react";
+import { EmptyState } from "@/components/common/empty-state";
+import { PageHeader } from "@/components/common/page-header";
+import { TableSkeleton } from "@/components/common/skeletons";
+import { AddLeadDialog } from "@/components/leads/add-lead-dialog";
+import { LeadFilters } from "@/components/leads/lead-filters";
+import { LeadsWorkspace } from "@/components/leads/leads-workspace";
+import { Button } from "@/components/ui/button";
+import { requireMembership } from "@/lib/auth/session";
+import {
+  getLead,
+  getLeadActivities,
+  getLeadQuotesAndPayments,
+  getSettings,
+  listCategories,
+  listLeads,
+  listMembers,
+  listStates,
+} from "@/lib/leads/queries";
+import {
+  buildLeadsHref,
+  countActiveFilters,
+  parseLeadSearchParams,
+  toLeadFilters,
+  type RawSearchParams,
+} from "@/lib/leads/search-params";
+
+export const metadata: Metadata = { title: "Leads" };
+export const dynamic = "force-dynamic";
+
+const DEFAULT_WA_TEMPLATE =
+  "Hello {{business_name}}, this is {{caller_name}} from TechDaAdda. Following up on our discussion about your website/app needs. When would be a good time to connect?";
+
+export default function LeadsPage({ searchParams }: { searchParams: Promise<RawSearchParams> }) {
+  return (
+    <Suspense fallback={<LeadsFallback />}>
+      <LeadsContent searchParams={searchParams} />
+    </Suspense>
+  );
+}
+
+function LeadsFallback() {
+  return (
+    <>
+      <PageHeader title="Leads" description="Search, filter and work your leads." />
+      <TableSkeleton rows={10} />
+    </>
+  );
+}
+
+async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchParams> }) {
+  const parsed = parseLeadSearchParams(await searchParams);
+  const { leadId, ...state } = parsed;
+  const { user, membership } = await requireMembership();
+  const workspaceId = membership.workspace_id;
+  const isAdmin = membership.role === "ADMIN";
+
+  const [result, members, categories, states] = await Promise.all([
+    listLeads(workspaceId, toLeadFilters(state)),
+    listMembers(workspaceId),
+    listCategories(workspaceId),
+    listStates(workspaceId),
+  ]);
+
+  const lastPage = Math.max(1, Math.ceil(result.total / state.pageSize));
+  const memberNames = Object.fromEntries(members.map((m) => [m.user_id, m.display_name]));
+  const activeFilters = countActiveFilters(state);
+
+  let initialDetail = null;
+  if (leadId) {
+    const [lead, activities, money, settings] = await Promise.all([
+      getLead(workspaceId, leadId),
+      getLeadActivities(workspaceId, leadId),
+      getLeadQuotesAndPayments(workspaceId, leadId),
+      getSettings(workspaceId),
+    ]);
+    if (lead) {
+      initialDetail = {
+        lead,
+        activities,
+        quotations: money.quotations,
+        payments: money.payments,
+        whatsappTemplate: settings?.whatsapp_template || DEFAULT_WA_TEMPLATE,
+      };
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={state.archived ? "Archived leads" : "All Leads"}
+        description={`${result.total.toLocaleString("en-IN")} lead${result.total === 1 ? "" : "s"}${
+          activeFilters ? " match your filters" : " in your workspace"
+        }`}
+        actions={<AddLeadDialog isAdmin={isAdmin} />}
+      />
+      <LeadFilters
+        key={[
+          state.status,
+          state.assignee,
+          state.due,
+          state.category,
+          state.website,
+          state.state,
+          state.duplicates,
+          state.archived ? "1" : "0",
+        ].join("|")}
+        state={state}
+        members={members.map((m) => ({ user_id: m.user_id, display_name: m.display_name }))}
+        categories={categories}
+        states={states}
+        isAdmin={isAdmin}
+      />
+
+      {result.leads.length === 0 ? (
+        state.page > 1 && result.total > 0 ? (
+          <EmptyState
+            icon={Users}
+            title="That page is empty"
+            action={
+              <Button asChild variant="accent">
+                <Link href={buildLeadsHref(state, { page: lastPage })}>Go to last page</Link>
+              </Button>
+            }
+          />
+        ) : activeFilters ? (
+          <EmptyState
+            icon={Users}
+            title="No leads match these filters"
+            description="Try removing a filter or searching for something else."
+            action={
+              <Button asChild variant="outline">
+                <Link href="/leads">Clear filters</Link>
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={Users}
+            title="No leads yet"
+            description={
+              isAdmin
+                ? "Add a lead above or import your spreadsheet as CSV."
+                : "No leads have been assigned to you yet."
+            }
+            action={
+              isAdmin ? (
+                <Button asChild variant="outline">
+                  <Link href="/import">Import CSV</Link>
+                </Button>
+              ) : undefined
+            }
+          />
+        )
+      ) : (
+        <LeadsWorkspace
+          leads={result.leads}
+          total={result.total}
+          state={state}
+          memberNames={memberNames}
+          members={members.map((m) => ({
+            user_id: m.user_id,
+            display_name: m.display_name,
+            role: m.role,
+          }))}
+          currentUserId={user.id}
+          isAdmin={isAdmin}
+          callerName={membership.display_name}
+          initialDetail={initialDetail}
+          initialLeadId={leadId}
+        />
+      )}
+    </>
+  );
+}

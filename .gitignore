@@ -32,6 +32,14 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
+
+# Real lead CSVs and local data dumps — import at runtime only
+*.csv
+!tests/fixtures/**/*.csv
+/data/
+/imports/
+/tmp/
 
 # vercel
 .vercel

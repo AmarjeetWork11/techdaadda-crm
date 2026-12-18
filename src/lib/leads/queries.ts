@@ -1,0 +1,663 @@
+import { cache } from "react";
+import { createClient } from "@/lib/supabase/server";
+import { DEFAULT_PAGE_SIZE } from "@/lib/leads/constants";
+import { prioritySortKey } from "@/lib/leads/status";
+import { istDayRange, todayIST } from "@/lib/utils/dates";
+import type {
+  DashboardKpis,
+  ImportBatch,
+  ImportResult,
+  Lead,
+  LeadActivity,
+  Quotation,
+  Payment,
+  UserRole,
+  WorkspaceMember,
+  WorkspaceSettings,
+} from "@/types/database";
+
+export interface LeadFilters {
+  q?: string;
+  callStatus?: string;
+  websiteStatus?: string;
+  assignee?: string;
+  category?: string;
+  state?: string;
+  city?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  duplicates?: "shared_phone" | "same_name_city";
+  due?: "overdue" | "today" | "upcoming" | "none";
+  archived?: boolean;
+  page?: number;
+  pageSize?: number;
+  sort?: "updated" | "followup" | "priority" | "price" | "business";
+}
+
+export async function listLeads(workspaceId: string, filters: LeadFilters = {}) {
+  const supabase = await createClient();
+  const page = Math.max(1, filters.page ?? 1);
+  const pageSize = filters.pageSize ?? DEFAULT_PAGE_SIZE;
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  let duplicateIds: string[] | null = null;
+  if (filters.duplicates) {
+    duplicateIds = await findDuplicateLeadIds(workspaceId, filters.duplicates, Boolean(filters.archived));
+    if (duplicateIds.length === 0) {
+      return { leads: [] as Lead[], total: 0, page, pageSize };
+    }
+  }
+
+  let query = supabase
+    .from("leads")
+    .select(
+      "id, workspace_id, legacy_id, business_name, city_state, city, state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, category, website_status, next_followup_at, last_call_at, updated_at, created_at, archived_at, version, notes",
+      { count: "exact" },
+    )
+    .eq("workspace_id", workspaceId);
+
+  if (!filters.archived) query = query.is("archived_at", null);
+  else query = query.not("archived_at", "is", null);
+
+  if (filters.callStatus) query = query.eq("call_status", filters.callStatus);
+  if (filters.websiteStatus) query = query.eq("website_status", filters.websiteStatus);
+  if (filters.assignee === "unassigned") query = query.is("assigned_to", null);
+  else if (filters.assignee) query = query.eq("assigned_to", filters.assignee);
+  if (filters.category) query = query.eq("category", filters.category);
+  if (filters.state) query = query.ilike("state", filters.state);
+  if (filters.city) query = query.ilike("city", `%${filters.city}%`);
+  if (filters.minPrice != null) query = query.gte("starting_price_inr", filters.minPrice);
+  if (filters.maxPrice != null) query = query.lte("starting_price_inr", filters.maxPrice);
+  if (duplicateIds) query = query.in("id", duplicateIds.slice(0, 500));
+
+  const today = todayIST();
+  if (filters.due === "overdue") query = query.lt("next_followup_at", today);
+  if (filters.due === "today") query = query.eq("next_followup_at", today);
+  if (filters.due === "upcoming") query = query.gt("next_followup_at", today);
+  if (filters.due === "none") query = query.is("next_followup_at", null);
+
+  if (filters.q) {
+    const q = filters.q.trim();
+    const asId = Number(q);
+    if (Number.isInteger(asId) && asId > 0) {
+      query = query.or(
+        `business_name.ilike.%${q}%,city_state.ilike.%${q}%,public_phone.ilike.%${q}%,category.ilike.%${q}%,legacy_id.eq.${asId}`,
+      );
+    } else {
+      query = query.or(
+        `business_name.ilike.%${q}%,city_state.ilike.%${q}%,public_phone.ilike.%${q}%,category.ilike.%${q}%`,
+      );
+    }
+  }
+
+  switch (filters.sort) {
+    case "followup":
+      query = query.order("next_followup_at", { ascending: true, nullsFirst: false });
+      break;
+    case "price":
+      query = query.order("starting_price_inr", { ascending: false, nullsFirst: false });
+      break;
+    case "business":
+      query = query.order("business_name", { ascending: true });
+      break;
+    case "priority":
+      // Fetch a larger window then sort in memory for priority (SQL function not in PostgREST order easily)
+      query = query.order("updated_at", { ascending: false });
+      break;
+    default:
+      query = query.order("updated_at", { ascending: false });
+  }
+
+  const { data, error, count } = await query.range(from, to);
+  if (error) throw new Error(error.message);
+
+  let leads = (data ?? []) as Lead[];
+  if (filters.sort === "priority") {
+    leads = [...leads].sort((a, b) => {
+      const ka = prioritySortKey(a.call_status, a.next_followup_at);
+      const kb = prioritySortKey(b.call_status, b.next_followup_at);
+      if (ka !== kb) return ka - kb;
+      const fa = a.next_followup_at ?? "9999-99-99";
+      const fb = b.next_followup_at ?? "9999-99-99";
+      if (fa !== fb) return fa.localeCompare(fb);
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+  }
+
+  return { leads, total: count ?? 0, page, pageSize };
+}
+
+export async function getLead(workspaceId: string, leadId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .eq("id", leadId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as Lead | null;
+}
+
+export async function getLeadActivities(workspaceId: string, leadId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("lead_activities")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .eq("lead_id", leadId)
+    .order("created_at", { ascending: false })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as LeadActivity[];
+}
+
+export async function getDashboardKpis(workspaceId: string): Promise<DashboardKpis> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("workspace_dashboard_kpis", {
+    p_workspace_id: workspaceId,
+  });
+  if (error) throw new Error(error.message);
+  const raw = (data ?? {}) as Record<string, unknown>;
+  const n = (key: string): number => Number(raw[key] ?? 0) || 0;
+  const won = n("won");
+  const touched = n("touched_leads");
+  const totalActive = n("total_active");
+  const target = raw.lead_target === undefined ? 500 : n("lead_target");
+  return {
+    total_active: totalActive,
+    not_called: n("not_called"),
+    interested: n("interested"),
+    management_call: n("management_call"),
+    quote_requested: n("quote_requested"),
+    quote_sent: n("quote_sent"),
+    follow_up: n("follow_up"),
+    no_answer: n("no_answer"),
+    won,
+    lost: n("lost"),
+    do_not_contact: n("do_not_contact"),
+    invalid_number: n("invalid_number"),
+    followups_due_today: n("followups_due_today"),
+    followups_overdue: n("followups_overdue"),
+    pending_quotations: n("pending_quotations"),
+    today_calls: n("today_calls"),
+    quoted_amount: n("quoted_amount"),
+    received_payments: n("received_payments"),
+    outstanding: n("outstanding"),
+    touched_leads: touched,
+    lead_target: target,
+    daily_call_target: raw.daily_call_target === undefined ? 25 : n("daily_call_target"),
+    conversion_rate: touched > 0 ? won / touched : null,
+    remaining_lead_target: Math.max(target - totalActive, 0),
+  };
+}
+
+export async function getPriorityLeads(workspaceId: string, limit = 50) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select(
+      "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, updated_at, version, category",
+    )
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .not("call_status", "in", '("Lost","Do not contact","Invalid number")')
+    .order("updated_at", { ascending: false })
+    .limit(500);
+  if (error) throw new Error(error.message);
+
+  const leads = ((data ?? []) as Lead[]).sort((a, b) => {
+    const ka = prioritySortKey(a.call_status, a.next_followup_at);
+    const kb = prioritySortKey(b.call_status, b.next_followup_at);
+    if (ka !== kb) return ka - kb;
+    const fa = a.next_followup_at ?? "9999-99-99";
+    const fb = b.next_followup_at ?? "9999-99-99";
+    if (fa !== fb) return fa.localeCompare(fb);
+    return b.updated_at.localeCompare(a.updated_at);
+  });
+
+  return leads.slice(0, limit);
+}
+
+export async function getFollowUpGroups(workspaceId: string) {
+  const supabase = await createClient();
+  const today = todayIST();
+  const { data, error } = await supabase
+    .from("leads")
+    .select(
+      "id, business_name, city_state, public_phone, call_status, next_followup_at, assigned_to, source_caller, updated_at, version",
+    )
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .not("call_status", "in", '("Lost","Do not contact","Invalid number","Won")')
+    .not("next_followup_at", "is", null)
+    .order("next_followup_at", { ascending: true })
+    .limit(500);
+  if (error) throw new Error(error.message);
+
+  const leads = (data ?? []) as Lead[];
+  return {
+    overdue: leads.filter((l) => l.next_followup_at && l.next_followup_at < today),
+    today: leads.filter((l) => l.next_followup_at === today),
+    upcoming: leads.filter((l) => l.next_followup_at && l.next_followup_at > today),
+  };
+}
+
+export async function getPipelineBreakdown(workspaceId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select("call_status")
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .limit(10000);
+  if (error) throw new Error(error.message);
+
+  const counts: Record<string, number> = {};
+  for (const row of data ?? []) {
+    counts[row.call_status] = (counts[row.call_status] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export async function getLeadsByState(workspaceId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select("state, city_state")
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .limit(10000);
+  if (error) throw new Error(error.message);
+
+  const counts: Record<string, number> = {};
+  for (const row of data ?? []) {
+    const key = row.state || row.city_state || "Unknown";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return Object.entries(counts)
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 12);
+}
+
+export async function listQuotations(workspaceId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("quotations")
+    .select("*, leads(id, business_name, city_state, call_status)")
+    .eq("workspace_id", workspaceId)
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
+export async function listPayments(workspaceId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("payments")
+    .select("*, leads(id, business_name)")
+    .eq("workspace_id", workspaceId)
+    .order("paid_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as Array<Payment & { leads: { id: string; business_name: string } | null }>;
+}
+
+export async function listActivities(workspaceId: string, limit = 100) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("lead_activities")
+    .select("*, leads(id, business_name)")
+    .eq("workspace_id", workspaceId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+}
+
+/** Cached per request — filters re-render often when opening a lead drawer. */
+export const listMembers = cache(async (workspaceId: string) => {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("workspace_members")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .order("created_at");
+  if (error) throw new Error(error.message);
+  return (data ?? []) as WorkspaceMember[];
+});
+
+export const getSettings = cache(async (workspaceId: string) => {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("workspace_settings")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as WorkspaceSettings | null;
+});
+
+export async function getLeadQuotesAndPayments(workspaceId: string, leadId: string) {
+  const supabase = await createClient();
+  const [quotes, payments] = await Promise.all([
+    supabase
+      .from("quotations")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("lead_id", leadId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("payments")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("lead_id", leadId)
+      .order("paid_at", { ascending: false }),
+  ]);
+  if (quotes.error) throw new Error(quotes.error.message);
+  if (payments.error) throw new Error(payments.error.message);
+  return {
+    quotations: (quotes.data ?? []) as Quotation[],
+    payments: (payments.data ?? []) as Payment[],
+  };
+}
+
+/** Distinct, non-empty lead categories in the workspace (for filter dropdowns). */
+export const listCategories = cache(async (workspaceId: string): Promise<string[]> => {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select("category")
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .not("category", "is", null)
+    .limit(5000);
+  if (error) throw new Error(error.message);
+  const set = new Set<string>();
+  for (const row of data ?? []) {
+    const c = (row.category as string | null)?.trim();
+    if (c) set.add(c);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+});
+
+/** Distinct state values for the leads filter. */
+export const listStates = cache(async (workspaceId: string): Promise<string[]> => {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("leads")
+    .select("state")
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .not("state", "is", null)
+    .limit(5000);
+  if (error) throw new Error(error.message);
+  const set = new Set<string>();
+  for (const row of data ?? []) {
+    const s = (row.state as string | null)?.trim();
+    if (s) set.add(s);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+});
+
+async function findDuplicateLeadIds(
+  workspaceId: string,
+  mode: "shared_phone" | "same_name_city",
+  archived: boolean,
+): Promise<string[]> {
+  const supabase = await createClient();
+  let query = supabase
+    .from("leads")
+    .select("id, normalized_phone, normalized_business_name, normalized_city_state")
+    .eq("workspace_id", workspaceId)
+    .limit(10000);
+  query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
+
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+
+  const buckets = new Map<string, string[]>();
+  for (const row of data ?? []) {
+    const key =
+      mode === "shared_phone"
+        ? (row.normalized_phone ?? "").trim()
+        : `${row.normalized_business_name ?? ""}|${row.normalized_city_state ?? ""}`;
+    if (!key || key === "|") continue;
+    const list = buckets.get(key) ?? [];
+    list.push(row.id);
+    buckets.set(key, list);
+  }
+
+  return [...buckets.values()].filter((ids) => ids.length > 1).flat();
+}
+
+export interface LeadOption {
+  id: string;
+  business_name: string;
+  city_state: string | null;
+  call_status: string;
+}
+
+/**
+ * Active leads for pickers (quote / payment dialogs). Pass `assignedTo` to limit to leads a SALES
+ * member may edit; admins pass nothing.
+ */
+export async function listLeadOptions(
+  workspaceId: string,
+  opts: { assignedTo?: string } = {},
+): Promise<LeadOption[]> {
+  const supabase = await createClient();
+  let query = supabase
+    .from("leads")
+    .select("id, business_name, city_state, call_status")
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .order("business_name", { ascending: true })
+    .limit(2000);
+  if (opts.assignedTo) query = query.eq("assigned_to", opts.assignedTo);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data ?? []) as LeadOption[];
+}
+
+export async function getQuotation(workspaceId: string, quotationId: string) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("quotations")
+    .select("*, leads(id, business_name, city_state, location, public_phone)")
+    .eq("workspace_id", workspaceId)
+    .eq("id", quotationId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as
+    | (Quotation & {
+        leads: {
+          id: string;
+          business_name: string;
+          city_state: string | null;
+          location: string | null;
+          public_phone: string | null;
+        } | null;
+      })
+    | null;
+}
+
+export async function listImportBatches(workspaceId: string, limit = 20) {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("import_batches")
+    .select("*")
+    .eq("workspace_id", workspaceId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ImportBatch[];
+}
+
+export async function getImportResults(batchId: string, status?: ImportResult["status"]) {
+  const supabase = await createClient();
+  let query = supabase
+    .from("import_results")
+    .select("*")
+    .eq("batch_id", batchId)
+    .order("row_number", { ascending: true })
+    .limit(10000);
+  if (status) query = query.eq("status", status);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ImportResult[];
+}
+
+export interface TeamMemberPerformance {
+  userId: string;
+  displayName: string;
+  role: UserRole;
+  assignedActive: number;
+  leadsCreatedToday: number;
+  leadsCreatedTotal: number;
+  callsToday: number;
+  statusUpdatesToday: number;
+  allUpdatesToday: number;
+  wonAssigned: number;
+  interestedAssigned: number;
+}
+
+export interface TeamPerformanceSnapshot {
+  day: string;
+  dailyCallTarget: number;
+  members: TeamMemberPerformance[];
+  totals: {
+    callsToday: number;
+    leadsCreatedToday: number;
+    statusUpdatesToday: number;
+    assignedActive: number;
+  };
+}
+
+/** Admin-only team scorecard for a given IST calendar day (default: today). */
+export async function getTeamPerformance(
+  workspaceId: string,
+  day: string = todayIST(),
+): Promise<TeamPerformanceSnapshot> {
+  const supabase = await createClient();
+  const { start, end } = istDayRange(day);
+
+  const [members, settings, assignedRows, createdTodayRows, createdAllRows, activityRows, wonRows, interestedRows] =
+    await Promise.all([
+      listMembers(workspaceId),
+      getSettings(workspaceId),
+      supabase
+        .from("leads")
+        .select("assigned_to")
+        .eq("workspace_id", workspaceId)
+        .is("archived_at", null)
+        .not("assigned_to", "is", null)
+        .limit(10000),
+      supabase
+        .from("leads")
+        .select("created_by")
+        .eq("workspace_id", workspaceId)
+        .gte("created_at", start)
+        .lt("created_at", end)
+        .limit(10000),
+      supabase
+        .from("leads")
+        .select("created_by")
+        .eq("workspace_id", workspaceId)
+        .not("created_by", "is", null)
+        .limit(10000),
+      supabase
+        .from("lead_activities")
+        .select("actor_user_id, action_type")
+        .eq("workspace_id", workspaceId)
+        .gte("created_at", start)
+        .lt("created_at", end)
+        .limit(10000),
+      supabase
+        .from("leads")
+        .select("assigned_to")
+        .eq("workspace_id", workspaceId)
+        .is("archived_at", null)
+        .eq("call_status", "Won")
+        .not("assigned_to", "is", null)
+        .limit(10000),
+      supabase
+        .from("leads")
+        .select("assigned_to")
+        .eq("workspace_id", workspaceId)
+        .is("archived_at", null)
+        .eq("call_status", "Interested")
+        .not("assigned_to", "is", null)
+        .limit(10000),
+    ]);
+
+  if (assignedRows.error) throw new Error(assignedRows.error.message);
+  if (createdTodayRows.error) throw new Error(createdTodayRows.error.message);
+  if (createdAllRows.error) throw new Error(createdAllRows.error.message);
+  if (activityRows.error) throw new Error(activityRows.error.message);
+  if (wonRows.error) throw new Error(wonRows.error.message);
+  if (interestedRows.error) throw new Error(interestedRows.error.message);
+
+  const countBy = (rows: Array<{ [k: string]: string | null }>, key: string) => {
+    const map = new Map<string, number>();
+    for (const row of rows) {
+      const id = row[key];
+      if (!id) continue;
+      map.set(id, (map.get(id) ?? 0) + 1);
+    }
+    return map;
+  };
+
+  const assigned = countBy((assignedRows.data ?? []) as Array<{ assigned_to: string | null }>, "assigned_to");
+  const createdToday = countBy((createdTodayRows.data ?? []) as Array<{ created_by: string | null }>, "created_by");
+  const createdAll = countBy((createdAllRows.data ?? []) as Array<{ created_by: string | null }>, "created_by");
+  const won = countBy((wonRows.data ?? []) as Array<{ assigned_to: string | null }>, "assigned_to");
+  const interested = countBy((interestedRows.data ?? []) as Array<{ assigned_to: string | null }>, "assigned_to");
+
+  const calls = new Map<string, number>();
+  const statusUpdates = new Map<string, number>();
+  const allUpdates = new Map<string, number>();
+  for (const row of activityRows.data ?? []) {
+    const id = row.actor_user_id as string;
+    allUpdates.set(id, (allUpdates.get(id) ?? 0) + 1);
+    if (row.action_type === "call_logged") calls.set(id, (calls.get(id) ?? 0) + 1);
+    if (
+      row.action_type === "status_updated" ||
+      row.action_type === "lead_updated" ||
+      row.action_type === "followup_updated"
+    ) {
+      statusUpdates.set(id, (statusUpdates.get(id) ?? 0) + 1);
+    }
+  }
+
+  const memberStats: TeamMemberPerformance[] = members.map((m) => ({
+    userId: m.user_id,
+    displayName: m.display_name,
+    role: m.role,
+    assignedActive: assigned.get(m.user_id) ?? 0,
+    leadsCreatedToday: createdToday.get(m.user_id) ?? 0,
+    leadsCreatedTotal: createdAll.get(m.user_id) ?? 0,
+    callsToday: calls.get(m.user_id) ?? 0,
+    statusUpdatesToday: statusUpdates.get(m.user_id) ?? 0,
+    allUpdatesToday: allUpdates.get(m.user_id) ?? 0,
+    wonAssigned: won.get(m.user_id) ?? 0,
+    interestedAssigned: interested.get(m.user_id) ?? 0,
+  }));
+
+  memberStats.sort((a, b) => b.callsToday - a.callsToday || a.displayName.localeCompare(b.displayName));
+
+  return {
+    day,
+    dailyCallTarget: settings?.daily_call_target ?? 25,
+    members: memberStats,
+    totals: {
+      callsToday: memberStats.reduce((s, m) => s + m.callsToday, 0),
+      leadsCreatedToday: memberStats.reduce((s, m) => s + m.leadsCreatedToday, 0),
+      statusUpdatesToday: memberStats.reduce((s, m) => s + m.statusUpdatesToday, 0),
+      assignedActive: memberStats.reduce((s, m) => s + m.assignedActive, 0),
+    },
+  };
+}
