@@ -158,14 +158,16 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
             </SelectItem>
           ))}
         </FilterSelect>
-        <FilterSelect label="Assignee" value={state.assignee} onChange={pick("assignee")} allLabel="Anyone">
-          <SelectItem value="unassigned">Unassigned</SelectItem>
-          {members.map((m) => (
-            <SelectItem key={m.user_id} value={m.user_id}>
-              {m.display_name}
-            </SelectItem>
-          ))}
-        </FilterSelect>
+        {isAdmin ? (
+          <FilterSelect label="Assignee" value={state.assignee} onChange={pick("assignee")} allLabel="Anyone">
+            <SelectItem value="unassigned">Unassigned</SelectItem>
+            {members.map((m) => (
+              <SelectItem key={m.user_id} value={m.user_id}>
+                {m.display_name}
+              </SelectItem>
+            ))}
+          </FilterSelect>
+        ) : null}
         <FilterSelect label="Follow-up" value={state.due} onChange={pick("due")} allLabel="Any follow-up">
           {LEAD_DUE_FILTERS.map((d) => (
             <SelectItem key={d} value={d}>

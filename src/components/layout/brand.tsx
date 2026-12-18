@@ -19,7 +19,7 @@ export function BrandMark({ className, size = 32 }: { className?: string; size?:
 
 export function BrandLink({
   className,
-  href = "/overview",
+  href = "/today",
   showCrm = true,
 }: {
   className?: string;

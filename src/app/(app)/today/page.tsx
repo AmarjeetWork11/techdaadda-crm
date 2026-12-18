@@ -34,6 +34,7 @@ async function TodayContent() {
       stats={bundle.stats}
       report={bundle.report}
       hasQueue={Boolean(bundle.queue)}
+      schemaMissing={Boolean(bundle.schemaMissing)}
     />
   );
 }

@@ -45,11 +45,13 @@ export function TodayWorkspace({
   stats,
   report,
   hasQueue,
+  schemaMissing = false,
 }: {
   initialCards: TodayQueueCard[];
   stats: TodayWorkStats;
   report: DailyEmployeeReport | null;
   hasQueue: boolean;
+  schemaMissing?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -91,7 +93,17 @@ export function TodayWorkspace({
         <Stat label="Quotes req." value={stats.quotes} />
       </div>
 
-      {!hasQueue ? (
+      {schemaMissing ? (
+        <Card className="border-amber-300 bg-amber-50 p-5 text-amber-950">
+          <p className="font-semibold">Database upgrade required</p>
+          <p className="mt-2 text-sm">
+            Run this SQL in Supabase → SQL Editor (full file), then refresh this page:
+          </p>
+          <p className="mt-2 rounded-md bg-white/70 px-3 py-2 font-mono text-xs">
+            supabase/migrations/20260318000007_sales_queue_scoring.sql
+          </p>
+        </Card>
+      ) : !hasQueue ? (
         <Card className="flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-semibold text-navy-900">Generate today&apos;s calling queue</p>

@@ -27,20 +27,25 @@ export interface NavItem {
 /** Soft-deleted leads are kept this many days before hard purge. */
 export const DELETED_LEAD_RETENTION_DAYS = 15;
 
+/**
+ * Admin gets the full ops console. Sales gets a focused daily agenda:
+ * Today → Follow-ups → Priority → My Leads → Quotes → Activity.
+ */
 export const NAV_ITEMS: readonly NavItem[] = [
-  { href: "/overview", label: "Overview", icon: LayoutDashboard },
   { href: "/today", label: "Today's Work", icon: Phone },
-  { href: "/leads", label: "All Leads", icon: Users },
-  { href: "/priority", label: "Priority Leads", icon: Filter },
   { href: "/follow-ups", label: "Follow-ups", icon: CalendarClock },
-  { href: "/pipeline", label: "Pipeline", icon: GitBranch },
+  { href: "/priority", label: "Priority", icon: Filter },
+  { href: "/leads", label: "My Leads", icon: Users },
   { href: "/quotations", label: "Quotations", icon: FileText },
-  { href: "/payments", label: "Payments", icon: BadgeIndianRupee },
+  { href: "/activity", label: "Activity", icon: Activity },
+  // Admin-only
+  { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["ADMIN"] },
+  { href: "/pipeline", label: "Pipeline", icon: GitBranch, roles: ["ADMIN"] },
+  { href: "/payments", label: "Payments", icon: BadgeIndianRupee, roles: ["ADMIN"] },
   { href: "/import", label: "CSV Import & Export", icon: Upload, roles: ["ADMIN"] },
   { href: "/team", label: "Team & niches", icon: TrendingUp, roles: ["ADMIN"] },
   { href: "/reports", label: "Daily reports", icon: FileText, roles: ["ADMIN"] },
   { href: "/deleted-leads", label: "Deleted leads", icon: Trash2, roles: ["ADMIN"] },
-  { href: "/activity", label: "Activity", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings, roles: ["ADMIN"] },
 ] as const;
 
@@ -48,8 +53,13 @@ export function navItemsForRole(role: UserRole): NavItem[] {
   return NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(role));
 }
 
+export function homePathForRole(role: UserRole): string {
+  return role === "ADMIN" ? "/overview" : "/today";
+}
+
 export const APP_NAME = "TechDaAdda CRM";
-export const DEFAULT_AUTHED_PATH = "/overview";
+/** Fallback home; prefer `homePathForRole` when membership is known. */
+export const DEFAULT_AUTHED_PATH = "/today";
 export const LOGIN_PATH = "/login";
 
 /** Paths reachable without a session. Everything else requires auth. */

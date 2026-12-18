@@ -57,9 +57,11 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
   const { user, membership } = await requireMembership();
   const workspaceId = membership.workspace_id;
   const isAdmin = membership.role === "ADMIN";
+  // Sales only work their own book — force assignee filter server-side.
+  const salesState = isAdmin ? state : { ...state, assignee: user.id };
 
   const [result, members, categories, states] = await Promise.all([
-    listLeads(workspaceId, toLeadFilters(state)),
+    listLeads(workspaceId, toLeadFilters(salesState)),
     listMembers(workspaceId),
     listCategories(workspaceId),
     listStates(workspaceId),
@@ -91,16 +93,16 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
   return (
     <>
       <PageHeader
-        title={state.archived ? "Archived leads" : "All Leads"}
+        title={state.archived ? "Archived leads" : isAdmin ? "All Leads" : "My Leads"}
         description={`${result.total.toLocaleString("en-IN")} lead${result.total === 1 ? "" : "s"}${
-          activeFilters ? " match your filters" : " in your workspace"
+          activeFilters ? " match your filters" : isAdmin ? " in your workspace" : " assigned to you"
         }`}
         actions={<AddLeadDialog isAdmin={isAdmin} />}
       />
       <LeadFilters
         key={[
-          state.status,
-          state.assignee,
+          salesState.status,
+          salesState.assignee,
           state.due,
           state.category,
           state.website,
@@ -108,7 +110,7 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
           state.duplicates,
           state.archived ? "1" : "0",
         ].join("|")}
-        state={state}
+        state={salesState}
         members={members.map((m) => ({ user_id: m.user_id, display_name: m.display_name }))}
         categories={categories}
         states={states}
@@ -116,13 +118,13 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
       />
 
       {result.leads.length === 0 ? (
-        state.page > 1 && result.total > 0 ? (
+        salesState.page > 1 && result.total > 0 ? (
           <EmptyState
             icon={Users}
             title="That page is empty"
             action={
               <Button asChild variant="accent">
-                <Link href={buildLeadsHref(state, { page: lastPage })}>Go to last page</Link>
+                <Link href={buildLeadsHref(salesState, { page: lastPage })}>Go to last page</Link>
               </Button>
             }
           />
@@ -144,14 +146,18 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
             description={
               isAdmin
                 ? "Add a lead above or import your spreadsheet as CSV."
-                : "No leads have been assigned to you yet."
+                : "No leads have been assigned to you yet. Start from Today's Work."
             }
             action={
               isAdmin ? (
                 <Button asChild variant="outline">
                   <Link href="/import">Import CSV</Link>
                 </Button>
-              ) : undefined
+              ) : (
+                <Button asChild variant="accent">
+                  <Link href="/today">Open Today's Work</Link>
+                </Button>
+              )
             }
           />
         )
@@ -159,7 +165,7 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
         <LeadsWorkspace
           leads={result.leads}
           total={result.total}
-          state={state}
+          state={salesState}
           memberNames={memberNames}
           members={members.map((m) => ({
             user_id: m.user_id,

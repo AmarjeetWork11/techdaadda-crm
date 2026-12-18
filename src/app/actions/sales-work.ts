@@ -30,6 +30,13 @@ function revalidateSales() {
   revalidatePath("/activity");
 }
 
+function friendlySchemaError(message: string): string {
+  if (/daily_call_queues|daily_queue_items|call_attempts|lead_skips|daily_employee_reports|score_override|lead_score|priority_tier|does not exist/i.test(message)) {
+    return "Database upgrade required. In Supabase → SQL Editor, run the full file supabase/migrations/20260318000007_sales_queue_scoring.sql, then try again.";
+  }
+  return message;
+}
+
 async function memberDailyTarget(
   workspaceId: string,
   userId: string,
@@ -92,7 +99,9 @@ export async function ensureTodayQueueAction(): Promise<
   const { data: leads, error: leadsError } = await supabase
     .from("leads")
     .select(
-      "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, assigned_to, score_override",
+      // Do not select score_* columns here — scoring runs in app code.
+      // Those columns exist only after migration 20260318000007.
+      "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, assigned_to",
     )
     .eq("workspace_id", membership.workspace_id)
     .is("archived_at", null)
@@ -100,7 +109,12 @@ export async function ensureTodayQueueAction(): Promise<
     .or(`assigned_to.eq.${user.id},assigned_to.is.null`)
     .limit(3000);
 
-  if (leadsError) return { ok: false, error: leadsError.message };
+  if (leadsError) {
+    return {
+      ok: false,
+      error: friendlySchemaError(leadsError.message),
+    };
+  }
 
   const ranked = buildDailyQueue((leads ?? []) as Lead[], {
     userId: user.id,
@@ -120,7 +134,7 @@ export async function ensureTodayQueueAction(): Promise<
     .select("id")
     .single();
 
-  if (qErr) return { ok: false, error: qErr.message };
+  if (qErr) return { ok: false, error: friendlySchemaError(qErr.message) };
 
   if (ranked.length > 0) {
     const rows = ranked.map((r) => ({
@@ -134,7 +148,7 @@ export async function ensureTodayQueueAction(): Promise<
       reason_bucket: r.reasonBucket,
     }));
     const { error: iErr } = await supabase.from("daily_queue_items").insert(rows);
-    if (iErr) return { ok: false, error: iErr.message };
+    if (iErr) return { ok: false, error: friendlySchemaError(iErr.message) };
 
     // Soft-assign unassigned leads in this queue to the employee
     const toAssign = ranked
@@ -149,12 +163,12 @@ export async function ensureTodayQueueAction(): Promise<
         .is("assigned_to", null);
     }
 
-    // Persist computed scores for queued leads
+    // Best-effort: persist scores only if migration columns exist
     for (const r of ranked) {
       const lead = (leads ?? []).find((l) => l.id === r.leadId);
       if (!lead) continue;
       const scored = calculateLeadScore(lead, day);
-      await supabase
+      const { error: scoreErr } = await supabase
         .from("leads")
         .update({
           lead_score: scored.effectiveScore,
@@ -162,6 +176,10 @@ export async function ensureTodayQueueAction(): Promise<
         })
         .eq("id", r.leadId)
         .eq("workspace_id", membership.workspace_id);
+      if (scoreErr && /lead_score|priority_tier|score_override|does not exist/i.test(scoreErr.message)) {
+        // Queue still works; admin must run migration 000007 for persisted scores.
+        break;
+      }
     }
   }
 

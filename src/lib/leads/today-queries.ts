@@ -30,7 +30,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
   const supabase = await createClient();
   const day = todayIST();
 
-  const { data: queue } = await supabase
+  const { data: queue, error: queueError } = await supabase
     .from("daily_call_queues")
     .select("*")
     .eq("workspace_id", workspaceId)
@@ -38,8 +38,28 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     .eq("queue_date", day)
     .maybeSingle();
 
+  if (queueError) {
+    // Table missing until migration 000007 is applied — show empty generate UI.
+    if (/does not exist|relation/i.test(queueError.message)) {
+      return {
+        queue: null as DailyCallQueue | null,
+        cards: [] as TodayQueueCard[],
+        stats: emptyStats(30),
+        report: null,
+        schemaMissing: true as const,
+      };
+    }
+    throw new Error(queueError.message);
+  }
+
   if (!queue) {
-    return { queue: null as DailyCallQueue | null, cards: [] as TodayQueueCard[], stats: emptyStats(30), report: null };
+    return {
+      queue: null as DailyCallQueue | null,
+      cards: [] as TodayQueueCard[],
+      stats: emptyStats(30),
+      report: null,
+      schemaMissing: false as const,
+    };
   }
 
   const { data: items } = await supabase
@@ -125,6 +145,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     cards,
     stats,
     report: (report as DailyEmployeeReport | null) ?? null,
+    schemaMissing: false as const,
   };
 }
 

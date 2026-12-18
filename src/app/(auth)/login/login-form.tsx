@@ -11,7 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createClient } from "@/lib/supabase/client";
 import { useSignOut } from "@/lib/auth/use-sign-out";
-import { DEFAULT_AUTHED_PATH } from "@/lib/leads/constants";
+import { DEFAULT_AUTHED_PATH, homePathForRole } from "@/lib/leads/constants";
+import type { UserRole } from "@/types/database";
 
 const loginSchema = z.object({
   email: z.email("Enter a valid email address").trim().toLowerCase(),
@@ -21,11 +22,11 @@ const loginSchema = z.object({
 type LoginValues = z.infer<typeof loginSchema>;
 
 /** Only allow same-origin relative paths to prevent open redirects. */
-function safeNextPath(next: string | null): string {
+function safeNextPath(next: string | null, fallback: string = DEFAULT_AUTHED_PATH): string {
   if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
-    return DEFAULT_AUTHED_PATH;
+    return fallback;
   }
-  if (next === "/login" || next.startsWith("/login?")) return DEFAULT_AUTHED_PATH;
+  if (next === "/login" || next.startsWith("/login?")) return fallback;
   return next;
 }
 
@@ -62,7 +63,17 @@ export function LoginForm() {
       return;
     }
 
-    router.replace(safeNextPath(searchParams.get("next")));
+    const { data: membership } = await supabase
+      .from("workspace_members")
+      .select("role")
+      .eq("user_id", (await supabase.auth.getUser()).data.user?.id ?? "")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    const home = membership?.role
+      ? homePathForRole(membership.role as UserRole)
+      : DEFAULT_AUTHED_PATH;
+    router.replace(safeNextPath(searchParams.get("next"), home));
     router.refresh();
   }
 
