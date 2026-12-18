@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -27,6 +27,7 @@ import {
   CALL_OUTCOMES,
   FOLLOWUP_METHODS,
   SKIP_REASONS,
+  isConnectedOutcome,
   outcomeNeedsFollowup,
   type CallOutcome,
   type SkipReason,
@@ -42,9 +43,9 @@ import { cn } from "@/lib/utils/cn";
 
 export function TodayWorkspace({
   initialCards,
-  stats,
+  stats: initialStats,
   report,
-  hasQueue,
+  hasQueue: initialHasQueue,
   schemaMissing = false,
 }: {
   initialCards: TodayQueueCard[];
@@ -56,29 +57,97 @@ export function TodayWorkspace({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [filter, setFilter] = useState<"all" | "pending" | "done">("pending");
+  const [cardsState, setCardsState] = useState(initialCards);
+  const [stats, setStats] = useState(initialStats);
+  const [hasQueue, setHasQueue] = useState(initialHasQueue);
   const [activeId, setActiveId] = useState<string | null>(
     initialCards.find((c) => c.item.status === "pending")?.item.id ?? null,
   );
+  const autoStarted = useRef(false);
+
+  useEffect(() => {
+    setCardsState(initialCards);
+    setStats(initialStats);
+    setHasQueue(initialHasQueue);
+    setActiveId((prev) => {
+      if (prev && initialCards.some((c) => c.item.id === prev)) return prev;
+      return initialCards.find((c) => c.item.status === "pending")?.item.id ?? null;
+    });
+  }, [initialCards, initialStats, initialHasQueue]);
 
   const cards = useMemo(() => {
-    if (filter === "pending") return initialCards.filter((c) => c.item.status === "pending");
-    if (filter === "done") return initialCards.filter((c) => c.item.status !== "pending");
-    return initialCards;
-  }, [initialCards, filter]);
+    if (filter === "pending") return cardsState.filter((c) => c.item.status === "pending");
+    if (filter === "done") return cardsState.filter((c) => c.item.status !== "pending");
+    return cardsState;
+  }, [cardsState, filter]);
 
-  const active = initialCards.find((c) => c.item.id === activeId) ?? cards[0] ?? null;
+  const active = cardsState.find((c) => c.item.id === activeId) ?? cards[0] ?? null;
 
-  function generate() {
+  function markLocalDone(
+    itemId: string,
+    status: "called" | "skipped",
+    meta?: { outcome?: CallOutcome; mappedStatus?: string },
+  ) {
+    setCardsState((prev) => {
+      const next = prev.map((c) => {
+        if (c.item.id !== itemId) return c;
+        const lead =
+          meta?.mappedStatus != null
+            ? { ...c.lead, call_status: meta.mappedStatus as typeof c.lead.call_status }
+            : c.lead;
+        return { ...c, item: { ...c.item, status }, lead };
+      });
+      const nextPending = next.find((c) => c.item.status === "pending" && c.item.id !== itemId);
+      setActiveId(nextPending?.item.id ?? itemId);
+      return next;
+    });
+    setStats((prev) => {
+      const outcome = meta?.outcome;
+      return {
+        ...prev,
+        pending: Math.max(0, prev.pending - 1),
+        remaining: Math.max(0, prev.remaining - 1),
+        called: status === "called" ? prev.called + 1 : prev.called,
+        skipped: status === "skipped" ? prev.skipped + 1 : prev.skipped,
+        attemptsToday: status === "called" ? prev.attemptsToday + 1 : prev.attemptsToday,
+        connected:
+          status === "called" && outcome && isConnectedOutcome(outcome)
+            ? prev.connected + 1
+            : prev.connected,
+        interested:
+          status === "called" && outcome === "Connected — Interested"
+            ? prev.interested + 1
+            : prev.interested,
+        demos: status === "called" && outcome === "Demo scheduled" ? prev.demos + 1 : prev.demos,
+        quotes:
+          status === "called" && outcome === "Quotation requested" ? prev.quotes + 1 : prev.quotes,
+      };
+    });
+  }
+
+  function generate(topUp = false) {
     startTransition(async () => {
-      const res = await ensureTodayQueueAction();
+      const res = await ensureTodayQueueAction(topUp ? { topUp: true } : undefined);
       if (!res.ok) {
         toast.error(res.error);
         return;
       }
-      toast.success(res.data.generated ? `Queue ready · ${res.data.count} leads` : "Queue already generated");
+      setHasQueue(true);
+      const parts = [
+        res.data.generated ? `Queue ready · ${res.data.count} leads` : `Queue loaded · ${res.data.count} leads`,
+      ];
+      if (res.data.carried > 0) parts.push(`${res.data.carried} carried from prior days`);
+      toast.success(parts.join(" · "));
       router.refresh();
     });
   }
+
+  useEffect(() => {
+    if (schemaMissing || hasQueue || autoStarted.current) return;
+    autoStarted.current = true;
+    generate(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once when queue missing
+  }, [schemaMissing, hasQueue]);
 
   return (
     <div className="space-y-4">
@@ -97,22 +166,25 @@ export function TodayWorkspace({
         <Card className="border-amber-300 bg-amber-50 p-5 text-amber-950">
           <p className="font-semibold">Database upgrade required</p>
           <p className="mt-2 text-sm">
-            Run this SQL in Supabase → SQL Editor (full file), then refresh this page:
+            Run these SQL files in Supabase → SQL Editor (full files), then refresh:
           </p>
-          <p className="mt-2 rounded-md bg-white/70 px-3 py-2 font-mono text-xs">
-            supabase/migrations/20260318000007_sales_queue_scoring.sql
-          </p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 font-mono text-xs">
+            <li>supabase/migrations/20260318000007_sales_queue_scoring.sql</li>
+            <li>supabase/migrations/20260318000008_sales_import_and_carry.sql</li>
+          </ul>
         </Card>
       ) : !hasQueue ? (
         <Card className="flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="font-semibold text-navy-900">Generate today&apos;s calling queue</p>
+            <p className="font-semibold text-navy-900">
+              {pending ? "Building today's calling queue…" : "Generate today's calling queue"}
+            </p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Builds an ordered list (follow-ups first, then priority) up to your daily target. Clicking Call alone does
-              not count — you must log an outcome.
+              Unfinished leads from prior days carry forward first, then fresh priority leads fill your target.
+              Logging an outcome updates the list instantly — no manual refresh needed.
             </p>
           </div>
-          <Button variant="accent" disabled={pending} onClick={generate}>
+          <Button variant="accent" disabled={pending} onClick={() => generate(false)}>
             <Sparkles /> {pending ? "Building…" : "Generate queue"}
           </Button>
         </Card>
@@ -123,8 +195,8 @@ export function TodayWorkspace({
               {f === "pending" ? `To call (${stats.pending})` : f === "done" ? "Done" : "All"}
             </Button>
           ))}
-          <Button size="sm" variant="ghost" disabled={pending} onClick={generate}>
-            Refresh queue
+          <Button size="sm" variant="ghost" disabled={pending} onClick={() => generate(true)}>
+            {pending ? "Updating…" : "Top up queue"}
           </Button>
         </div>
       )}
@@ -165,10 +237,11 @@ export function TodayWorkspace({
           <div className="min-w-0 space-y-4">
             {active ? (
               <LeadWorkCard
+                key={active.item.id}
                 card={active}
                 pending={pending}
-                onDone={() => {
-                  startTransition(() => router.refresh());
+                onDone={(status, meta) => {
+                  markLocalDone(active.item.id, status, meta);
                 }}
               />
             ) : (
@@ -216,7 +289,10 @@ function LeadWorkCard({
 }: {
   card: TodayQueueCard;
   pending: boolean;
-  onDone: () => void;
+  onDone: (
+    status: "called" | "skipped",
+    meta?: { outcome?: CallOutcome; mappedStatus?: string },
+  ) => void;
 }) {
   const { lead, item, score, attempts } = card;
   const tel = telHref(lead.public_phone);
@@ -251,7 +327,7 @@ function LeadWorkCard({
       }
       toast.success(`Call logged · ${res.data.mappedStatus}`);
       setNote("");
-      onDone();
+      onDone("called", { outcome: res.data.outcome, mappedStatus: res.data.mappedStatus });
     });
   }
 
@@ -268,7 +344,7 @@ function LeadWorkCard({
         return;
       }
       toast.success("Lead skipped (does not count as a call)");
-      onDone();
+      onDone("skipped");
     });
   }
 

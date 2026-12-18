@@ -37,12 +37,12 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/priority", label: "Priority", icon: Filter },
   { href: "/leads", label: "My Leads", icon: Users },
   { href: "/quotations", label: "Quotations", icon: FileText },
+  { href: "/import", label: "CSV Import", icon: Upload },
   { href: "/activity", label: "Activity", icon: Activity },
   // Admin-only
   { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["ADMIN"] },
   { href: "/pipeline", label: "Pipeline", icon: GitBranch, roles: ["ADMIN"] },
   { href: "/payments", label: "Payments", icon: BadgeIndianRupee, roles: ["ADMIN"] },
-  { href: "/import", label: "CSV Import & Export", icon: Upload, roles: ["ADMIN"] },
   { href: "/team", label: "Team & niches", icon: TrendingUp, roles: ["ADMIN"] },
   { href: "/reports", label: "Daily reports", icon: FileText, roles: ["ADMIN"] },
   { href: "/deleted-leads", label: "Deleted leads", icon: Trash2, roles: ["ADMIN"] },

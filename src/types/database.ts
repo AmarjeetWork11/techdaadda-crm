@@ -121,7 +121,7 @@ export interface DailyQueueItem {
   workspace_id: string;
   lead_id: string;
   position: number;
-  status: "pending" | "called" | "skipped";
+  status: "pending" | "called" | "skipped" | "carried";
   priority_tier: string | null;
   score_snapshot: number | null;
   reason_bucket: string | null;

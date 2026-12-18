@@ -4,7 +4,7 @@ import { ImportWizard } from "@/components/import/import-wizard";
 import { ImportBatchList } from "@/components/import/import-batch-list";
 import { PageHeader } from "@/components/common/page-header";
 import { TableSkeleton } from "@/components/common/skeletons";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireMembership } from "@/lib/auth/session";
 import { listImportBatches } from "@/lib/leads/queries";
 
 export const metadata: Metadata = { title: "CSV Import & Export" };
@@ -14,7 +14,7 @@ export default function ImportPage() {
     <>
       <PageHeader
         title="CSV Import & Export"
-        description="Import leads from the master sheet CSV, review before confirming, and export the current lead list."
+        description="Import leads from CSV, review before confirming, and export your lead list."
       />
       <Suspense fallback={<TableSkeleton />}>
         <ImportContent />
@@ -24,7 +24,7 @@ export default function ImportPage() {
 }
 
 async function ImportContent() {
-  const { membership } = await requireAdmin();
+  const { membership } = await requireMembership();
   const batches = await listImportBatches(membership.workspace_id, 20);
 
   return (

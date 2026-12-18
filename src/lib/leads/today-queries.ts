@@ -62,32 +62,63 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     };
   }
 
-  const { data: items } = await supabase
-    .from("daily_queue_items")
-    .select("*")
-    .eq("queue_id", queue.id)
-    .order("position", { ascending: true });
+  const { start, end } = istDayRange(day);
+  const LEAD_COLS =
+    "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, assigned_to";
 
-  const list = (items ?? []) as DailyQueueItem[];
+  const [itemsRes, dayAttemptsRes, reportRes] = await Promise.all([
+    supabase
+      .from("daily_queue_items")
+      .select("*")
+      .eq("queue_id", queue.id)
+      .neq("status", "carried")
+      .order("position", { ascending: true }),
+    supabase
+      .from("call_attempts")
+      .select("outcome")
+      .eq("workspace_id", workspaceId)
+      .eq("actor_user_id", userId)
+      .gte("created_at", start)
+      .lt("created_at", end),
+    supabase
+      .from("daily_employee_reports")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", userId)
+      .eq("report_date", day)
+      .maybeSingle(),
+  ]);
+
+  const list = (itemsRes.data ?? []) as DailyQueueItem[];
   const leadIds = list.map((i) => i.lead_id);
   let leads: Lead[] = [];
   let attempts: CallAttempt[] = [];
 
   if (leadIds.length > 0) {
     const [leadsRes, attemptsRes] = await Promise.all([
-      supabase.from("leads").select("*").in("id", leadIds),
+      supabase.from("leads").select(LEAD_COLS).in("id", leadIds),
       supabase
         .from("call_attempts")
-        .select("*")
+        .select("id, lead_id, outcome, note, created_at, mapped_call_status, next_followup_at, followup_method")
         .in("lead_id", leadIds)
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(240),
     ]);
     leads = (leadsRes.data ?? []) as Lead[];
     attempts = (attemptsRes.data ?? []) as CallAttempt[];
   }
 
   const leadMap = new Map(leads.map((l) => [l.id, l]));
+  const attemptsByLead = new Map<string, CallAttempt[]>();
+  for (const a of attempts) {
+    const bucket = attemptsByLead.get(a.lead_id);
+    if (bucket) {
+      if (bucket.length < 5) bucket.push(a);
+    } else {
+      attemptsByLead.set(a.lead_id, [a]);
+    }
+  }
+
   const cards: TodayQueueCard[] = list
     .map((item) => {
       const lead = leadMap.get(item.lead_id);
@@ -96,21 +127,12 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
         item,
         lead,
         score: calculateLeadScore(lead),
-        attempts: attempts.filter((a) => a.lead_id === item.lead_id).slice(0, 8),
+        attempts: attemptsByLead.get(item.lead_id) ?? [],
       };
     })
     .filter(Boolean) as TodayQueueCard[];
 
-  const { start, end } = istDayRange(day);
-  const { data: dayAttempts } = await supabase
-    .from("call_attempts")
-    .select("outcome")
-    .eq("workspace_id", workspaceId)
-    .eq("actor_user_id", userId)
-    .gte("created_at", start)
-    .lt("created_at", end);
-
-  const outcomes = (dayAttempts ?? []).map((a) => a.outcome as CallOutcome);
+  const outcomes = (dayAttemptsRes.data ?? []).map((a) => a.outcome as CallOutcome);
   const pending = list.filter((i) => i.status === "pending").length;
   const called = list.filter((i) => i.status === "called").length;
   const skipped = list.filter((i) => i.status === "skipped").length;
@@ -127,24 +149,19 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     demos: outcomes.filter((o) => o === "Demo scheduled").length,
     quotes: outcomes.filter((o) => o === "Quotation requested").length,
     pendingFollowups: leads.filter(
-      (l) => l.next_followup_at && l.next_followup_at <= day && !["Won", "Lost", "Do not contact", "Invalid number"].includes(l.call_status),
+      (l) =>
+        l.next_followup_at &&
+        l.next_followup_at <= day &&
+        !["Won", "Lost", "Do not contact", "Invalid number"].includes(l.call_status),
     ).length,
     attemptsToday: outcomes.length,
   };
-
-  const { data: report } = await supabase
-    .from("daily_employee_reports")
-    .select("*")
-    .eq("workspace_id", workspaceId)
-    .eq("user_id", userId)
-    .eq("report_date", day)
-    .maybeSingle();
 
   return {
     queue: queue as DailyCallQueue,
     cards,
     stats,
-    report: (report as DailyEmployeeReport | null) ?? null,
+    report: (reportRes.data as DailyEmployeeReport | null) ?? null,
     schemaMissing: false as const,
   };
 }

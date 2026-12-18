@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { ensureTodayQueueAction } from "@/app/actions/sales-work";
 import { TodayWorkspace } from "@/components/today/today-workspace";
 import { PageHeader } from "@/components/common/page-header";
 import { PageSkeleton } from "@/components/common/skeletons";
@@ -26,7 +27,15 @@ export default function TodayPage() {
 
 async function TodayContent() {
   const { user, membership } = await requireMembership();
-  const bundle = await getTodayQueueBundle(membership.workspace_id, user.id);
+  let bundle = await getTodayQueueBundle(membership.workspace_id, user.id);
+
+  // Auto-build queue (with prior-day carry-forward) so sales land on ready work
+  if (!bundle.schemaMissing && !bundle.queue) {
+    const ensured = await ensureTodayQueueAction({ silent: true });
+    if (ensured.ok) {
+      bundle = await getTodayQueueBundle(membership.workspace_id, user.id);
+    }
+  }
 
   return (
     <TodayWorkspace

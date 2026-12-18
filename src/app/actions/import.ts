@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/auth/session";
+import { requireMembership } from "@/lib/auth/session";
 import { parseLeadCsv } from "@/lib/import/parse-csv";
 import { getImportResults } from "@/lib/leads/queries";
 import { createClient } from "@/lib/supabase/server";
@@ -12,7 +12,7 @@ import type { ImportMode } from "@/types/csv";
 const BATCH_SIZE = 100;
 
 export async function previewCsvImport(formData: FormData) {
-  await requireAdmin();
+  await requireMembership();
   const file = formData.get("file");
   if (!(file instanceof File)) {
     return { ok: false as const, error: "No file uploaded" };
@@ -66,7 +66,7 @@ export async function confirmCsvImport(input: {
   const parsed = confirmSchema.safeParse(input);
   if (!parsed.success) return { ok: false as const, error: "Invalid import payload" };
 
-  const { user, membership } = await requireAdmin();
+  const { user, membership } = await requireMembership();
   const supabase = await createClient();
 
   const rows = parsed.data.rows.map((raw, idx) => {
@@ -185,7 +185,7 @@ export async function exportLeadsCsv(filters?: {
   search?: string;
   includeArchived?: boolean;
 }) {
-  const { membership } = await requireAdmin();
+  const { membership } = await requireMembership();
   const supabase = await createClient();
 
   let query = supabase
@@ -284,7 +284,7 @@ export async function exportLeadsCsv(filters?: {
 }
 
 export async function exportImportIssuesCsv(batchId: string) {
-  await requireAdmin();
+  await requireMembership();
   if (!z.string().uuid().safeParse(batchId).success) {
     return { ok: false as const, error: "Invalid batch" };
   }

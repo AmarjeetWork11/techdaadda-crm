@@ -14,13 +14,14 @@ import {
 import { buildDailyQueue } from "@/lib/leads/queue";
 import { calculateLeadScore, tierFromScore } from "@/lib/leads/scoring";
 import { createClient } from "@/lib/supabase/server";
-import { todayIST } from "@/lib/utils/dates";
+import { addDaysIST, todayIST } from "@/lib/utils/dates";
 import type { Lead } from "@/types/database";
 
 export type ActionResult<T = unknown> = { ok: true; data: T } | { ok: false; error: string };
 
-function revalidateSales() {
+function revalidateSales(heavy = false) {
   revalidatePath("/today");
+  if (!heavy) return;
   revalidatePath("/leads");
   revalidatePath("/overview");
   revalidatePath("/follow-ups");
@@ -54,146 +55,316 @@ async function memberDailyTarget(
   return member?.daily_call_target ?? settings?.daily_call_target ?? 30;
 }
 
-/** Ensure today's queue exists for the current user; generate if missing. */
-export async function ensureTodayQueueAction(): Promise<
-  ActionResult<{ queueId: string; generated: boolean; count: number }>
-> {
-  const { user, membership } = await requireMembership();
+type CarryItem = {
+  id: string;
+  lead_id: string;
+  priority_tier: string | null;
+  score_snapshot: number | null;
+  reason_bucket: string | null;
+  position: number;
+  queue_date: string;
+};
+
+/** Pending leads from prior days that still need calling — carried into today first. */
+async function loadCarryForwardItems(
+  workspaceId: string,
+  userId: string,
+  day: string,
+  limit: number,
+): Promise<CarryItem[]> {
+  if (limit <= 0) return [];
   const supabase = await createClient();
-  const day = todayIST();
+  const fromDay = addDaysIST(day, -7);
 
-  const { data: existing } = await supabase
+  const { data: prevQueues } = await supabase
     .from("daily_call_queues")
-    .select("id, target_count")
-    .eq("workspace_id", membership.workspace_id)
-    .eq("user_id", user.id)
-    .eq("queue_date", day)
-    .maybeSingle();
+    .select("id, queue_date")
+    .eq("workspace_id", workspaceId)
+    .eq("user_id", userId)
+    .lt("queue_date", day)
+    .gte("queue_date", fromDay)
+    .order("queue_date", { ascending: false });
 
-  if (existing) {
-    const { count } = await supabase
-      .from("daily_queue_items")
-      .select("id", { count: "exact", head: true })
-      .eq("queue_id", existing.id);
-    return { ok: true, data: { queueId: existing.id, generated: false, count: count ?? 0 } };
+  if (!prevQueues?.length) return [];
+
+  const queueIds = prevQueues.map((q) => q.id);
+  const dateByQueue = new Map(prevQueues.map((q) => [q.id, q.queue_date as string]));
+
+  const { data: pending } = await supabase
+    .from("daily_queue_items")
+    .select("id, lead_id, priority_tier, score_snapshot, reason_bucket, position, queue_id")
+    .in("queue_id", queueIds)
+    .eq("status", "pending")
+    .order("position", { ascending: true });
+
+  const seen = new Set<string>();
+  const carried: CarryItem[] = [];
+  for (const row of pending ?? []) {
+    if (seen.has(row.lead_id)) continue;
+    seen.add(row.lead_id);
+    carried.push({
+      id: row.id,
+      lead_id: row.lead_id,
+      priority_tier: row.priority_tier,
+      score_snapshot: row.score_snapshot,
+      reason_bucket: row.reason_bucket,
+      position: row.position,
+      queue_date: dateByQueue.get(row.queue_id) ?? "",
+    });
+    if (carried.length >= limit) break;
   }
+  // Older unfinished days first (FIFO), then position within day
+  carried.sort((a, b) => {
+    if (a.queue_date !== b.queue_date) return a.queue_date.localeCompare(b.queue_date);
+    return a.position - b.position;
+  });
+  return carried.slice(0, limit);
+}
 
-  const target = await memberDailyTarget(membership.workspace_id, user.id);
-
-  // Leads already queued for anyone today (avoid duplicates across teammates where possible)
-  const { data: todayQueues } = await supabase
-    .from("daily_call_queues")
-    .select("id")
-    .eq("workspace_id", membership.workspace_id)
-    .eq("queue_date", day);
-  const todayQueueIds = (todayQueues ?? []).map((q) => q.id);
-  let exclude = new Set<string>();
-  if (todayQueueIds.length > 0) {
-    const { data: alreadyQueued } = await supabase
-      .from("daily_queue_items")
-      .select("lead_id")
-      .in("queue_id", todayQueueIds);
-    exclude = new Set((alreadyQueued ?? []).map((r) => r.lead_id as string));
+async function markItemsCarried(itemIds: string[], workspaceId: string) {
+  if (itemIds.length === 0) return;
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("daily_queue_items")
+    .update({ status: "carried" })
+    .in("id", itemIds)
+    .eq("workspace_id", workspaceId)
+    .eq("status", "pending");
+  // If migration 000008 not applied, leave old rows pending — new day still has copies.
+  if (error && !/carried|check|constraint/i.test(error.message)) {
+    // ignore soft failures
   }
+}
+
+async function fillQueueWithRanked(
+  workspaceId: string,
+  userId: string,
+  day: string,
+  queueId: string,
+  slots: number,
+  excludeLeadIds: Set<string>,
+  startPosition: number,
+): Promise<number> {
+  if (slots <= 0) return 0;
+  const supabase = await createClient();
 
   const { data: leads, error: leadsError } = await supabase
     .from("leads")
     .select(
-      // Do not select score_* columns here — scoring runs in app code.
-      // Those columns exist only after migration 20260318000007.
       "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, assigned_to",
     )
-    .eq("workspace_id", membership.workspace_id)
+    .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
-    .or(`assigned_to.eq.${user.id},assigned_to.is.null`)
-    .limit(3000);
+    .or(`assigned_to.eq.${userId},assigned_to.is.null`)
+    .limit(2500);
 
-  if (leadsError) {
-    return {
-      ok: false,
-      error: friendlySchemaError(leadsError.message),
-    };
-  }
+  if (leadsError) throw new Error(friendlySchemaError(leadsError.message));
 
   const ranked = buildDailyQueue((leads ?? []) as Lead[], {
-    userId: user.id,
-    target,
+    userId,
+    target: slots,
     today: day,
-    excludeLeadIds: exclude,
+    excludeLeadIds,
   });
 
-  const { data: queue, error: qErr } = await supabase
+  if (ranked.length === 0) return 0;
+
+  const rows = ranked.map((r, idx) => ({
+    queue_id: queueId,
+    workspace_id: workspaceId,
+    lead_id: r.leadId,
+    position: startPosition + idx,
+    status: "pending" as const,
+    priority_tier: r.priorityTier,
+    score_snapshot: r.scoreSnapshot,
+    reason_bucket: r.reasonBucket,
+  }));
+
+  const { error: iErr } = await supabase.from("daily_queue_items").insert(rows);
+  if (iErr) throw new Error(friendlySchemaError(iErr.message));
+
+  const toAssign = ranked
+    .map((r) => (leads ?? []).find((l) => l.id === r.leadId))
+    .filter((l): l is Lead => Boolean(l && !l.assigned_to));
+  if (toAssign.length > 0) {
+    await Promise.all(
+      toAssign.map((lead) =>
+        supabase
+          .from("leads")
+          .update({ assigned_to: userId, updated_by: userId })
+          .eq("id", lead.id)
+          .eq("workspace_id", workspaceId)
+          .is("assigned_to", null),
+      ),
+    );
+  }
+
+  return ranked.length;
+}
+
+/**
+ * Ensure today's queue exists. Carries unfinished pending leads from prior days,
+ * then fills remaining slots up to the daily target. Can top up an existing queue.
+ */
+export async function ensureTodayQueueAction(opts?: {
+  topUp?: boolean;
+  /** Skip cache revalidation (e.g. when called during RSC page load). */
+  silent?: boolean;
+}): Promise<ActionResult<{ queueId: string; generated: boolean; count: number; carried: number }>> {
+  const { user, membership } = await requireMembership();
+  const supabase = await createClient();
+  const day = todayIST();
+  const workspaceId = membership.workspace_id;
+
+  const { data: existing, error: existingErr } = await supabase
     .from("daily_call_queues")
-    .insert({
-      workspace_id: membership.workspace_id,
-      user_id: user.id,
-      queue_date: day,
-      target_count: target,
-    })
-    .select("id")
-    .single();
+    .select("id, target_count")
+    .eq("workspace_id", workspaceId)
+    .eq("user_id", user.id)
+    .eq("queue_date", day)
+    .maybeSingle();
 
-  if (qErr) return { ok: false, error: friendlySchemaError(qErr.message) };
+  if (existingErr) return { ok: false, error: friendlySchemaError(existingErr.message) };
 
-  if (ranked.length > 0) {
-    const rows = ranked.map((r) => ({
-      queue_id: queue.id,
-      workspace_id: membership.workspace_id,
-      lead_id: r.leadId,
-      position: r.position,
-      status: "pending" as const,
-      priority_tier: r.priorityTier,
-      score_snapshot: r.scoreSnapshot,
-      reason_bucket: r.reasonBucket,
-    }));
-    const { error: iErr } = await supabase.from("daily_queue_items").insert(rows);
-    if (iErr) return { ok: false, error: friendlySchemaError(iErr.message) };
+  let queueId = existing?.id as string | undefined;
+  let target = existing?.target_count ?? (await memberDailyTarget(workspaceId, user.id));
+  let generated = false;
+  let carriedCount = 0;
 
-    // Soft-assign unassigned leads in this queue to the employee
-    const toAssign = ranked
-      .map((r) => (leads ?? []).find((l) => l.id === r.leadId))
-      .filter((l): l is Lead => Boolean(l && !l.assigned_to));
-    for (const lead of toAssign) {
-      await supabase
-        .from("leads")
-        .update({ assigned_to: user.id, updated_by: user.id })
-        .eq("id", lead.id)
-        .eq("workspace_id", membership.workspace_id)
-        .is("assigned_to", null);
-    }
-
-    // Best-effort: persist scores only if migration columns exist
-    for (const r of ranked) {
-      const lead = (leads ?? []).find((l) => l.id === r.leadId);
-      if (!lead) continue;
-      const scored = calculateLeadScore(lead, day);
-      const { error: scoreErr } = await supabase
-        .from("leads")
-        .update({
-          lead_score: scored.effectiveScore,
-          priority_tier: scored.tier,
-        })
-        .eq("id", r.leadId)
-        .eq("workspace_id", membership.workspace_id);
-      if (scoreErr && /lead_score|priority_tier|score_override|does not exist/i.test(scoreErr.message)) {
-        // Queue still works; admin must run migration 000007 for persisted scores.
-        break;
-      }
+  if (!queueId) {
+    const { data: queue, error: qErr } = await supabase
+      .from("daily_call_queues")
+      .insert({
+        workspace_id: workspaceId,
+        user_id: user.id,
+        queue_date: day,
+        target_count: target,
+      })
+      .select("id")
+      .single();
+    if (qErr) return { ok: false, error: friendlySchemaError(qErr.message) };
+    queueId = queue.id;
+    generated = true;
+  } else if (!opts?.topUp) {
+    const { count } = await supabase
+      .from("daily_queue_items")
+      .select("id", { count: "exact", head: true })
+      .eq("queue_id", queueId)
+      .neq("status", "carried");
+    // Auto top-up when under target so unfinished days keep filling
+    if ((count ?? 0) >= target) {
+      return { ok: true, data: { queueId, generated: false, count: count ?? 0, carried: 0 } };
     }
   }
 
-  await supabase.from("lead_activities").insert({
-    workspace_id: membership.workspace_id,
-    lead_id: null,
-    actor_user_id: user.id,
-    action_type: "daily_queue_generated",
-    new_values: { queue_date: day, count: ranked.length, target },
-    note: `Generated today's calling queue (${ranked.length}/${target})`,
-  });
+  const { data: currentItems } = await supabase
+    .from("daily_queue_items")
+    .select("id, lead_id, status, position")
+    .eq("queue_id", queueId);
 
-  revalidateSales();
-  return { ok: true, data: { queueId: queue.id, generated: true, count: ranked.length } };
+  const existingLeadIds = new Set((currentItems ?? []).map((i) => i.lead_id as string));
+  const maxPos = (currentItems ?? []).reduce((m, i) => Math.max(m, i.position ?? 0), 0);
+  const currentCount = (currentItems ?? []).filter((i) => i.status !== "carried").length;
+  let slotsLeft = Math.max(0, target - currentCount);
+  let nextPos = maxPos + 1;
+
+  // Teammates' queues today — avoid double-assigning the same lead today
+  const { data: todayQueues } = await supabase
+    .from("daily_call_queues")
+    .select("id")
+    .eq("workspace_id", workspaceId)
+    .eq("queue_date", day);
+  const todayQueueIds = (todayQueues ?? []).map((q) => q.id);
+  const exclude = new Set(existingLeadIds);
+  if (todayQueueIds.length > 0) {
+    const { data: alreadyQueued } = await supabase
+      .from("daily_queue_items")
+      .select("lead_id")
+      .in("queue_id", todayQueueIds)
+      .neq("status", "carried");
+    for (const r of alreadyQueued ?? []) exclude.add(r.lead_id as string);
+  }
+
+  try {
+    if (slotsLeft > 0) {
+      const carry = await loadCarryForwardItems(workspaceId, user.id, day, slotsLeft);
+      const freshCarry = carry.filter((c) => !exclude.has(c.lead_id));
+      if (freshCarry.length > 0) {
+        const rows = freshCarry.map((c, idx) => ({
+          queue_id: queueId!,
+          workspace_id: workspaceId,
+          lead_id: c.lead_id,
+          position: nextPos + idx,
+          status: "pending" as const,
+          priority_tier: c.priority_tier,
+          score_snapshot: c.score_snapshot,
+          reason_bucket: c.reason_bucket
+            ? `Carried · ${c.reason_bucket}`
+            : `Carried from ${c.queue_date || "prior day"}`,
+        }));
+        const { error: cErr } = await supabase.from("daily_queue_items").insert(rows);
+        if (cErr) return { ok: false, error: friendlySchemaError(cErr.message) };
+        await markItemsCarried(
+          freshCarry.map((c) => c.id),
+          workspaceId,
+        );
+        carriedCount = freshCarry.length;
+        for (const c of freshCarry) exclude.add(c.lead_id);
+        nextPos += freshCarry.length;
+        slotsLeft -= freshCarry.length;
+        generated = true;
+      }
+    }
+
+    if (slotsLeft > 0) {
+      const filled = await fillQueueWithRanked(
+        workspaceId,
+        user.id,
+        day,
+        queueId!,
+        slotsLeft,
+        exclude,
+        nextPos,
+      );
+      if (filled > 0) generated = true;
+    }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Queue build failed" };
+  }
+
+  const { count: finalCount } = await supabase
+    .from("daily_queue_items")
+    .select("id", { count: "exact", head: true })
+    .eq("queue_id", queueId!)
+    .neq("status", "carried");
+
+  if (generated) {
+    await supabase.from("lead_activities").insert({
+      workspace_id: workspaceId,
+      lead_id: null,
+      actor_user_id: user.id,
+      action_type: "daily_queue_generated",
+      new_values: {
+        queue_date: day,
+        count: finalCount ?? 0,
+        target,
+        carried: carriedCount,
+      },
+      note: `Today's queue ready (${finalCount ?? 0}/${target}${carriedCount ? `, ${carriedCount} carried` : ""})`,
+    });
+  }
+
+  if (!opts?.silent) revalidateSales(true);
+  return {
+    ok: true,
+    data: {
+      queueId: queueId!,
+      generated,
+      count: finalCount ?? 0,
+      carried: carriedCount,
+    },
+  };
 }
 
 const recordCallSchema = z.object({
@@ -217,7 +388,14 @@ const recordCallSchema = z.object({
 /** Record a real call attempt (clicking Call alone does not count). */
 export async function recordCallAttemptAction(
   input: z.infer<typeof recordCallSchema>,
-): Promise<ActionResult<{ attemptId: string; mappedStatus: string }>> {
+): Promise<
+  ActionResult<{
+    attemptId: string;
+    mappedStatus: string;
+    outcome: CallOutcome;
+    connected: boolean;
+  }>
+> {
   const parsed = recordCallSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
 
@@ -313,8 +491,16 @@ export async function recordCallAttemptAction(
     note: note ?? outcome,
   });
 
-  revalidateSales();
-  return { ok: true, data: { attemptId: attempt.id, mappedStatus: mapped } };
+  revalidateSales(false);
+  return {
+    ok: true,
+    data: {
+      attemptId: attempt.id,
+      mappedStatus: mapped,
+      outcome,
+      connected: isConnectedOutcome(outcome),
+    },
+  };
 }
 
 const skipSchema = z.object({
@@ -385,7 +571,7 @@ export async function skipQueueLeadAction(
     note: `Skipped: ${parsed.data.reason}`,
   });
 
-  revalidateSales();
+  revalidateSales(false);
   return { ok: true, data: { id: skip.id } };
 }
 
