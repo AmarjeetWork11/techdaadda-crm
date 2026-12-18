@@ -9,31 +9,22 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { WARM_COLUMNS, type WarmLeadCard } from "@/lib/leads/pipeline";
 import type { CallStatus } from "@/lib/leads/status";
 import { formatINR } from "@/lib/utils/currency";
 import { formatPhoneDisplay } from "@/lib/utils/phone";
-import type { Lead } from "@/types/database";
 import { cn } from "@/lib/utils/cn";
 
-export const WARM_COLUMNS: { status: CallStatus; label: string; tone: string }[] = [
-  { status: "Interested", label: "Interested", tone: "border-green-200 bg-green-50/50" },
-  { status: "Management call", label: "Demo / Mgmt", tone: "border-amber-200 bg-amber-50/50" },
-  { status: "Quote requested", label: "Quote req.", tone: "border-sky-200 bg-sky-50/50" },
-  { status: "Quote sent", label: "Quote sent", tone: "border-indigo-200 bg-indigo-50/40" },
-  { status: "Follow-up", label: "Follow-up", tone: "border-orange-200 bg-orange-50/40" },
-  { status: "Won", label: "Won", tone: "border-emerald-300 bg-emerald-50/60" },
-];
-
-export function WarmPipelineBoard({ leads }: { leads: Lead[] }) {
+export function WarmPipelineBoard({ leads }: { leads: WarmLeadCard[] }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [local, setLocal] = useState(leads);
 
   const byStatus = useMemo(() => {
-    const map = new Map<CallStatus, Lead[]>();
+    const map = new Map<CallStatus, WarmLeadCard[]>();
     for (const col of WARM_COLUMNS) map.set(col.status, []);
     for (const lead of local) {
-      const bucket = map.get(lead.call_status as CallStatus);
+      const bucket = map.get(lead.call_status);
       if (bucket) bucket.push(lead);
     }
     return map;

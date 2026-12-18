@@ -7,15 +7,15 @@ import { CallStatusBadge } from "@/components/common/lead-badges";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
 import { TableSkeleton } from "@/components/common/skeletons";
-import { WarmPipelineBoard, WarmPipelineEmpty, WARM_COLUMNS } from "@/components/pipeline/warm-pipeline-board";
+import { WarmPipelineBoard, WarmPipelineEmpty } from "@/components/pipeline/warm-pipeline-board";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireMembership } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { getPipelineBreakdown } from "@/lib/leads/queries";
-import { CALL_STATUSES } from "@/lib/leads/status";
-import type { Lead } from "@/types/database";
+import { WARM_STATUSES, type WarmLeadCard } from "@/lib/leads/pipeline";
+import { CALL_STATUSES, type CallStatus } from "@/lib/leads/status";
 
 export const metadata: Metadata = { title: "Warm Pipeline" };
 export const dynamic = "force-dynamic";
@@ -25,7 +25,7 @@ export default function PipelinePage() {
     <>
       <PageHeader
         title="Warm Pipeline"
-        description="Interest → Demo → Quote → Won. Move warm leads so nothing dies after a good call."
+        description="Interest → Demo → Quote → Won. Move warm leads so nothing warm dies after a good call."
       />
       <Suspense fallback={<TableSkeleton rows={8} />}>
         <PipelineContent />
@@ -47,10 +47,7 @@ async function PipelineContent() {
     .eq("workspace_id", membership.workspace_id)
     .is("archived_at", null)
     .is("deleted_at", null)
-    .in(
-      "call_status",
-      WARM_COLUMNS.map((c) => c.status),
-    )
+    .in("call_status", [...WARM_STATUSES])
     .order("updated_at", { ascending: false })
     .limit(300);
 
@@ -58,17 +55,34 @@ async function PipelineContent() {
     warmQuery = warmQuery.eq("assigned_to", user.id);
   }
 
-  const [{ data: warmLeads }, counts] = await Promise.all([
+  const [warmRes, counts] = await Promise.all([
     warmQuery,
-    isAdmin ? getPipelineBreakdown(membership.workspace_id) : Promise.resolve({} as Record<string, number>),
+    isAdmin
+      ? getPipelineBreakdown(membership.workspace_id).catch(() => ({} as Record<string, number>))
+      : Promise.resolve({} as Record<string, number>),
   ]);
 
-  const warm = (warmLeads ?? []) as Lead[];
+  if (warmRes.error) {
+    console.error("pipeline warm query", warmRes.error.message);
+  }
+
+  const warm: WarmLeadCard[] = (warmRes.data ?? []).map((row) => ({
+    id: row.id,
+    business_name: row.business_name,
+    city_state: row.city_state,
+    category: row.category,
+    public_phone: row.public_phone,
+    starting_price_inr: row.starting_price_inr != null ? Number(row.starting_price_inr) : null,
+    call_status: row.call_status as CallStatus,
+    assigned_to: row.assigned_to,
+    next_followup_at: row.next_followup_at,
+    version: row.version ?? 1,
+    updated_at: row.updated_at,
+  }));
 
   return (
     <div className="space-y-6">
       {warm.length === 0 ? <WarmPipelineEmpty /> : <WarmPipelineBoard leads={warm} />}
-
       {isAdmin ? <AdminPipelineCounts counts={counts} /> : null}
     </div>
   );
