@@ -15,6 +15,7 @@ export interface WorkspaceMember {
   role: UserRole;
   display_name: string;
   created_at: string;
+  daily_call_target?: number | null;
 }
 
 export interface PriceDefaults {
@@ -93,6 +94,91 @@ export interface Lead {
   archived_at: string | null;
   deleted_at: string | null;
   deleted_by: string | null;
+  lead_score: number | null;
+  priority_tier: "P1" | "P2" | "P3" | "P4" | null;
+  score_override: number | null;
+  score_override_reason: string | null;
+  score_override_by: string | null;
+  score_override_at: string | null;
+  next_followup_time: string | null;
+  followup_method: string | null;
+  followup_completed_at: string | null;
+  followup_completed_by: string | null;
+}
+
+export interface DailyCallQueue {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  queue_date: string;
+  target_count: number;
+  generated_at: string;
+}
+
+export interface DailyQueueItem {
+  id: string;
+  queue_id: string;
+  workspace_id: string;
+  lead_id: string;
+  position: number;
+  status: "pending" | "called" | "skipped";
+  priority_tier: string | null;
+  score_snapshot: number | null;
+  reason_bucket: string | null;
+  created_at: string;
+}
+
+export interface CallAttempt {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  actor_user_id: string;
+  queue_item_id: string | null;
+  outcome: string;
+  note: string | null;
+  next_followup_at: string | null;
+  next_followup_time: string | null;
+  followup_method: string | null;
+  mapped_call_status: string | null;
+  created_at: string;
+}
+
+export interface LeadSkip {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  user_id: string;
+  queue_item_id: string | null;
+  assignment_date: string;
+  reason: string;
+  explanation: string | null;
+  created_at: string;
+}
+
+export interface DailyEmployeeReport {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  report_date: string;
+  target_count: number;
+  completed_calls: number;
+  connected_calls: number;
+  interested_count: number;
+  uncalled_count: number;
+  skipped_count: number;
+  followups_done: number;
+  followups_missed: number;
+  demos_scheduled: number;
+  quotes_requested: number;
+  remarks: string | null;
+  incomplete_reason: string | null;
+  status: "draft" | "submitted" | "approved";
+  admin_comment: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type LeadActivityAction =

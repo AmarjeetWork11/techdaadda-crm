@@ -6,6 +6,7 @@ import {
   Filter,
   GitBranch,
   LayoutDashboard,
+  Phone,
   Settings,
   Trash2,
   TrendingUp,
@@ -28,6 +29,7 @@ export const DELETED_LEAD_RETENTION_DAYS = 15;
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/overview", label: "Overview", icon: LayoutDashboard },
+  { href: "/today", label: "Today's Work", icon: Phone },
   { href: "/leads", label: "All Leads", icon: Users },
   { href: "/priority", label: "Priority Leads", icon: Filter },
   { href: "/follow-ups", label: "Follow-ups", icon: CalendarClock },
@@ -36,6 +38,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/payments", label: "Payments", icon: BadgeIndianRupee },
   { href: "/import", label: "CSV Import & Export", icon: Upload, roles: ["ADMIN"] },
   { href: "/team", label: "Team & niches", icon: TrendingUp, roles: ["ADMIN"] },
+  { href: "/reports", label: "Daily reports", icon: FileText, roles: ["ADMIN"] },
   { href: "/deleted-leads", label: "Deleted leads", icon: Trash2, roles: ["ADMIN"] },
   { href: "/activity", label: "Activity", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings, roles: ["ADMIN"] },
