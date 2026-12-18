@@ -104,6 +104,7 @@ export interface Lead {
   followup_method: string | null;
   followup_completed_at: string | null;
   followup_completed_by: string | null;
+  lost_reason: string | null;
 }
 
 export interface DailyCallQueue {

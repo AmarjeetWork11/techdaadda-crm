@@ -5,7 +5,9 @@ import { TodayWorkspace } from "@/components/today/today-workspace";
 import { PageHeader } from "@/components/common/page-header";
 import { PageSkeleton } from "@/components/common/skeletons";
 import { requireMembership } from "@/lib/auth/session";
+import { getSettings } from "@/lib/leads/queries";
 import { getTodayQueueBundle } from "@/lib/leads/today-queries";
+import { DEFAULT_WA_TEMPLATE } from "@/lib/leads/whatsapp";
 import { formatDateIST, todayIST } from "@/lib/utils/dates";
 
 export const metadata: Metadata = { title: "Today's Work" };
@@ -16,7 +18,7 @@ export default function TodayPage() {
     <>
       <PageHeader
         title="Today's Work"
-        description={`${formatDateIST(todayIST())} (IST) · Your calling queue, outcomes and end-of-day report.`}
+        description={`${formatDateIST(todayIST())} (IST) · Priority queue, hot follow-ups, WhatsApp and fast outcomes.`}
       />
       <Suspense fallback={<PageSkeleton />}>
         <TodayContent />
@@ -29,13 +31,14 @@ async function TodayContent() {
   const { user, membership } = await requireMembership();
   let bundle = await getTodayQueueBundle(membership.workspace_id, user.id);
 
-  // Auto-build queue (with prior-day carry-forward) so sales land on ready work
   if (!bundle.schemaMissing && !bundle.queue) {
     const ensured = await ensureTodayQueueAction({ silent: true });
     if (ensured.ok) {
       bundle = await getTodayQueueBundle(membership.workspace_id, user.id);
     }
   }
+
+  const settings = await getSettings(membership.workspace_id);
 
   return (
     <TodayWorkspace
@@ -44,6 +47,10 @@ async function TodayContent() {
       report={bundle.report}
       hasQueue={Boolean(bundle.queue)}
       schemaMissing={Boolean(bundle.schemaMissing)}
+      hotFollowups={bundle.hotFollowups ?? []}
+      staleRetry={bundle.staleRetry ?? []}
+      whatsappTemplate={settings?.whatsapp_template || DEFAULT_WA_TEMPLATE}
+      callerName={membership.display_name || "TechDaAdda"}
     />
   );
 }

@@ -9,10 +9,14 @@ import {
   SKIP_REASONS,
   isConnectedOutcome,
   mapOutcomeToCallStatus,
+  outcomeNeedsFollowup,
+  suggestFollowupDefaults,
   type CallOutcome,
 } from "@/lib/leads/call-outcomes";
+import { LOST_REASONS, outcomeRequiresLostReason } from "@/lib/leads/lost-reasons";
 import { buildDailyQueue } from "@/lib/leads/queue";
 import { calculateLeadScore, tierFromScore } from "@/lib/leads/scoring";
+import { CALL_STATUSES } from "@/lib/leads/status";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysIST, todayIST } from "@/lib/utils/dates";
 import type { Lead } from "@/types/database";
@@ -383,6 +387,7 @@ const recordCallSchema = z.object({
     .nullable()
     .optional(),
   followupMethod: z.enum(FOLLOWUP_METHODS).nullable().optional(),
+  lostReason: z.enum(LOST_REASONS).nullable().optional(),
 });
 
 /** Record a real call attempt (clicking Call alone does not count). */
@@ -394,13 +399,24 @@ export async function recordCallAttemptAction(
     mappedStatus: string;
     outcome: CallOutcome;
     connected: boolean;
+    needsQuote: boolean;
+    followupDate: string | null;
   }>
 > {
   const parsed = recordCallSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
 
+  const outcome = parsed.data.outcome as CallOutcome;
+  if (outcomeRequiresLostReason(outcome) && !parsed.data.lostReason) {
+    return { ok: false, error: "Select a lost reason for this outcome" };
+  }
+  if (parsed.data.lostReason === "Other" && !parsed.data.note?.trim()) {
+    return { ok: false, error: "Add a short note when lost reason is Other" };
+  }
+
   const { user, membership } = await requireMembership();
   const supabase = await createClient();
+  const day = todayIST();
 
   const { data: lead, error: leadErr } = await supabase
     .from("leads")
@@ -419,9 +435,21 @@ export async function recordCallAttemptAction(
     return { ok: false, error: e instanceof Error ? e.message : "Not authorized" };
   }
 
-  const outcome = parsed.data.outcome as CallOutcome;
   const mapped = mapOutcomeToCallStatus(outcome);
   const note = parsed.data.note?.trim() || null;
+
+  // Auto-set callback reminders when follow-up fields left blank
+  let nextFollowup = parsed.data.nextFollowup ?? null;
+  let nextFollowupTime = parsed.data.nextFollowupTime ?? null;
+  let followupMethod = parsed.data.followupMethod ?? null;
+  if (outcomeNeedsFollowup(outcome) && !nextFollowup) {
+    const suggested = suggestFollowupDefaults(outcome, day);
+    if (suggested) {
+      nextFollowup = suggested.date;
+      nextFollowupTime = nextFollowupTime ?? suggested.time;
+      followupMethod = followupMethod ?? suggested.method;
+    }
+  }
 
   const { data: attempt, error: aErr } = await supabase
     .from("call_attempts")
@@ -432,9 +460,9 @@ export async function recordCallAttemptAction(
       queue_item_id: parsed.data.queueItemId ?? null,
       outcome,
       note,
-      next_followup_at: parsed.data.nextFollowup ?? null,
-      next_followup_time: parsed.data.nextFollowupTime ?? null,
-      followup_method: parsed.data.followupMethod ?? null,
+      next_followup_at: nextFollowup,
+      next_followup_time: nextFollowupTime,
+      followup_method: followupMethod,
       mapped_call_status: mapped,
     })
     .select("id")
@@ -442,36 +470,60 @@ export async function recordCallAttemptAction(
 
   if (aErr) return { ok: false, error: aErr.message };
 
-  const appendedNotes = note
-    ? `${lead.notes ? `${lead.notes}\n\n` : ""}[${todayIST()} ${outcome}] ${note}`
+  const lostLine =
+    parsed.data.lostReason != null ? `Lost reason: ${parsed.data.lostReason}` : null;
+  const noteParts = [note, lostLine].filter(Boolean);
+  const appendedNotes = noteParts.length
+    ? `${lead.notes ? `${lead.notes}\n\n` : ""}[${day} ${outcome}] ${noteParts.join(" · ")}`
     : lead.notes;
 
   const scored = calculateLeadScore(
     {
       ...lead,
       call_status: mapped,
-      next_followup_at: parsed.data.nextFollowup ?? lead.next_followup_at,
+      next_followup_at: nextFollowup ?? lead.next_followup_at,
     },
-    todayIST(),
+    day,
   );
+
+  const leadUpdate: Record<string, unknown> = {
+    call_status: mapped,
+    last_call_at: new Date().toISOString(),
+    notes: appendedNotes,
+    next_followup_at: nextFollowup ?? lead.next_followup_at,
+    next_followup_time: nextFollowupTime ?? lead.next_followup_time,
+    followup_method: followupMethod ?? lead.followup_method,
+    followup_completed_at: nextFollowup ? null : lead.followup_completed_at,
+    lead_score: scored.effectiveScore,
+    priority_tier: scored.tier,
+    updated_by: user.id,
+  };
+  if (parsed.data.lostReason) {
+    leadUpdate.lost_reason = parsed.data.lostReason;
+  } else if (mapped !== "Lost") {
+    leadUpdate.lost_reason = null;
+  }
 
   const { error: uErr } = await supabase
     .from("leads")
-    .update({
-      call_status: mapped,
-      last_call_at: new Date().toISOString(),
-      notes: appendedNotes,
-      next_followup_at: parsed.data.nextFollowup ?? lead.next_followup_at,
-      next_followup_time: parsed.data.nextFollowupTime ?? lead.next_followup_time,
-      followup_method: parsed.data.followupMethod ?? lead.followup_method,
-      lead_score: scored.effectiveScore,
-      priority_tier: scored.tier,
-      updated_by: user.id,
-    })
+    .update(leadUpdate)
     .eq("id", lead.id)
     .eq("workspace_id", membership.workspace_id);
 
-  if (uErr) return { ok: false, error: uErr.message };
+  if (uErr) {
+    // lost_reason column may be missing until migration 000009
+    if (/lost_reason/i.test(uErr.message)) {
+      delete leadUpdate.lost_reason;
+      const retry = await supabase
+        .from("leads")
+        .update(leadUpdate)
+        .eq("id", lead.id)
+        .eq("workspace_id", membership.workspace_id);
+      if (retry.error) return { ok: false, error: retry.error.message };
+    } else {
+      return { ok: false, error: uErr.message };
+    }
+  }
 
   if (parsed.data.queueItemId) {
     await supabase
@@ -487,7 +539,12 @@ export async function recordCallAttemptAction(
     actor_user_id: user.id,
     action_type: "call_logged",
     old_values: { call_status: lead.call_status },
-    new_values: { call_status: mapped, outcome },
+    new_values: {
+      call_status: mapped,
+      outcome,
+      lost_reason: parsed.data.lostReason ?? null,
+      next_followup_at: nextFollowup,
+    },
     note: note ?? outcome,
   });
 
@@ -499,8 +556,101 @@ export async function recordCallAttemptAction(
       mappedStatus: mapped,
       outcome,
       connected: isConnectedOutcome(outcome),
+      needsQuote: outcome === "Quotation requested",
+      followupDate: nextFollowup,
     },
   };
+}
+
+/** Mark a follow-up as done so it leaves the hot strip. */
+export async function completeFollowupAction(
+  leadId: string,
+): Promise<ActionResult<{ id: string }>> {
+  if (!z.string().uuid().safeParse(leadId).success) return { ok: false, error: "Invalid lead" };
+  const { user, membership } = await requireMembership();
+  const supabase = await createClient();
+
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("id, assigned_to")
+    .eq("id", leadId)
+    .eq("workspace_id", membership.workspace_id)
+    .maybeSingle();
+  if (!lead) return { ok: false, error: "Lead not found" };
+  try {
+    assertCanEditLead(membership, lead as Lead);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Not authorized" };
+  }
+
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      followup_completed_at: new Date().toISOString(),
+      followup_completed_by: user.id,
+      updated_by: user.id,
+    })
+    .eq("id", leadId)
+    .eq("workspace_id", membership.workspace_id);
+
+  if (error) return { ok: false, error: error.message };
+  revalidateSales(false);
+  return { ok: true, data: { id: leadId } };
+}
+
+/** Move a warm lead on the Interest pipeline board. */
+export async function moveWarmPipelineStatusAction(input: {
+  leadId: string;
+  status: (typeof CALL_STATUSES)[number];
+}): Promise<ActionResult<{ id: string }>> {
+  const schema = z.object({
+    leadId: z.string().uuid(),
+    status: z.enum(CALL_STATUSES),
+  });
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid input" };
+
+  const { user, membership } = await requireMembership();
+  const supabase = await createClient();
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("*")
+    .eq("id", parsed.data.leadId)
+    .eq("workspace_id", membership.workspace_id)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!lead) return { ok: false, error: "Lead not found" };
+  try {
+    assertCanEditLead(membership, lead as Lead);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Not authorized" };
+  }
+
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      call_status: parsed.data.status,
+      updated_by: user.id,
+      version: (lead.version ?? 1) + 1,
+    })
+    .eq("id", lead.id)
+    .eq("workspace_id", membership.workspace_id);
+
+  if (error) return { ok: false, error: error.message };
+
+  await supabase.from("lead_activities").insert({
+    workspace_id: membership.workspace_id,
+    lead_id: lead.id,
+    actor_user_id: user.id,
+    action_type: "pipeline_moved",
+    old_values: { call_status: lead.call_status },
+    new_values: { call_status: parsed.data.status },
+  });
+
+  revalidatePath("/pipeline");
+  revalidatePath("/today");
+  revalidatePath("/leads");
+  return { ok: true, data: { id: lead.id } };
 }
 
 const skipSchema = z.object({

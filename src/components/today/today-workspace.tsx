@@ -4,18 +4,23 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
+  Flame,
+  MessageCircle,
   Phone,
+  RefreshCw,
   SkipForward,
   Sparkles,
   ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  completeFollowupAction,
   ensureTodayQueueAction,
   recordCallAttemptAction,
   skipQueueLeadAction,
   submitDailyReportAction,
 } from "@/app/actions/sales-work";
+import { QuickQuotePanel } from "@/components/today/quick-quote-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -29,17 +34,34 @@ import {
   SKIP_REASONS,
   isConnectedOutcome,
   outcomeNeedsFollowup,
+  suggestFollowupDefaults,
   type CallOutcome,
   type SkipReason,
 } from "@/lib/leads/call-outcomes";
+import { LOST_REASONS, outcomeRequiresLostReason, type LostReason } from "@/lib/leads/lost-reasons";
+import { playbookForCategory } from "@/lib/leads/playbooks";
 import { tierLabel } from "@/lib/leads/scoring";
-import type { TodayQueueCard, TodayWorkStats } from "@/lib/leads/today-queries";
+import type {
+  TodayHotLead,
+  TodayQueueCard,
+  TodayStaleLead,
+  TodayWorkStats,
+} from "@/lib/leads/today-queries";
+import { buildWhatsAppMessage } from "@/lib/leads/whatsapp";
 import { formatINR } from "@/lib/utils/currency";
-import { formatDateTimeIST } from "@/lib/utils/dates";
-import { formatPhoneDisplay, telHref } from "@/lib/utils/phone";
+import { formatDateTimeIST, todayIST } from "@/lib/utils/dates";
+import { formatPhoneDisplay, telHref, whatsAppHref } from "@/lib/utils/phone";
 import { safeHttpUrl } from "@/lib/utils/urls";
-import type { DailyEmployeeReport } from "@/types/database";
+import type { DailyEmployeeReport, Lead } from "@/types/database";
 import { cn } from "@/lib/utils/cn";
+
+function pickNextPending(cards: TodayQueueCard[], excludeId: string): string | null {
+  const pending = cards.filter((c) => c.item.status === "pending" && c.item.id !== excludeId);
+  const p1 = pending.find(
+    (c) => c.score.tier === "P1" || c.item.priority_tier === "P1",
+  );
+  return (p1 ?? pending[0])?.item.id ?? null;
+}
 
 export function TodayWorkspace({
   initialCards,
@@ -47,12 +69,20 @@ export function TodayWorkspace({
   report,
   hasQueue: initialHasQueue,
   schemaMissing = false,
+  hotFollowups: initialHot = [],
+  staleRetry: initialStale = [],
+  whatsappTemplate,
+  callerName,
 }: {
   initialCards: TodayQueueCard[];
   stats: TodayWorkStats;
   report: DailyEmployeeReport | null;
   hasQueue: boolean;
   schemaMissing?: boolean;
+  hotFollowups?: TodayHotLead[];
+  staleRetry?: TodayStaleLead[];
+  whatsappTemplate: string;
+  callerName: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -60,8 +90,12 @@ export function TodayWorkspace({
   const [cardsState, setCardsState] = useState(initialCards);
   const [stats, setStats] = useState(initialStats);
   const [hasQueue, setHasQueue] = useState(initialHasQueue);
+  const [hotFollowups, setHotFollowups] = useState(initialHot);
+  const [staleRetry, setStaleRetry] = useState(initialStale);
   const [activeId, setActiveId] = useState<string | null>(
-    initialCards.find((c) => c.item.status === "pending")?.item.id ?? null,
+    pickNextPending(initialCards, "") ??
+      initialCards.find((c) => c.item.status === "pending")?.item.id ??
+      null,
   );
   const autoStarted = useRef(false);
 
@@ -69,11 +103,13 @@ export function TodayWorkspace({
     setCardsState(initialCards);
     setStats(initialStats);
     setHasQueue(initialHasQueue);
+    setHotFollowups(initialHot);
+    setStaleRetry(initialStale);
     setActiveId((prev) => {
       if (prev && initialCards.some((c) => c.item.id === prev)) return prev;
-      return initialCards.find((c) => c.item.status === "pending")?.item.id ?? null;
+      return pickNextPending(initialCards, "") ?? null;
     });
-  }, [initialCards, initialStats, initialHasQueue]);
+  }, [initialCards, initialStats, initialHasQueue, initialHot, initialStale]);
 
   const cards = useMemo(() => {
     if (filter === "pending") return cardsState.filter((c) => c.item.status === "pending");
@@ -97,8 +133,7 @@ export function TodayWorkspace({
             : c.lead;
         return { ...c, item: { ...c.item, status }, lead };
       });
-      const nextPending = next.find((c) => c.item.status === "pending" && c.item.id !== itemId);
-      setActiveId(nextPending?.item.id ?? itemId);
+      setActiveId(pickNextPending(next, itemId) ?? itemId);
       return next;
     });
     setStats((prev) => {
@@ -122,6 +157,23 @@ export function TodayWorkspace({
         quotes:
           status === "called" && outcome === "Quotation requested" ? prev.quotes + 1 : prev.quotes,
       };
+    });
+  }
+
+  function focusLeadFromStrip(lead: Lead) {
+    const inQueue = cardsState.find((c) => c.lead.id === lead.id && c.item.status === "pending");
+    if (inQueue) {
+      setActiveId(inQueue.item.id);
+      setFilter("pending");
+      return;
+    }
+    toast.message(`${lead.business_name} — open from My Leads if not in today's queue`, {
+      action: {
+        label: "My Leads",
+        onClick: () => {
+          window.location.href = `/leads?leadId=${lead.id}`;
+        },
+      },
     });
   }
 
@@ -162,6 +214,75 @@ export function TodayWorkspace({
         <Stat label="Quotes req." value={stats.quotes} />
       </div>
 
+      {hotFollowups.length > 0 ? (
+        <Card className="space-y-2 border-amber-200 bg-amber-50/70 p-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+            <Flame className="size-4" /> Hot follow-ups · overdue & due today
+          </div>
+          <ul className="flex flex-wrap gap-2">
+            {hotFollowups.map((h) => (
+              <li key={h.lead.id}>
+                <button
+                  type="button"
+                  className="rounded-md border border-amber-200 bg-white px-2.5 py-1.5 text-left text-xs shadow-sm transition hover:border-amber-400"
+                  onClick={() => focusLeadFromStrip(h.lead)}
+                >
+                  <span className="font-semibold text-navy-900">{h.lead.business_name}</span>
+                  <span className="mt-0.5 block text-[10px] uppercase tracking-wide text-amber-800">
+                    {h.kind.replace("_", " ")} · {h.lead.next_followup_at}
+                    {h.lead.next_followup_time ? ` ${h.lead.next_followup_time.slice(0, 5)}` : ""}
+                  </span>
+                </button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-1 h-7 px-1.5 text-[10px]"
+                  disabled={pending}
+                  onClick={() => {
+                    startTransition(async () => {
+                      const res = await completeFollowupAction(h.lead.id);
+                      if (!res.ok) {
+                        toast.error(res.error);
+                        return;
+                      }
+                      setHotFollowups((prev) => prev.filter((x) => x.lead.id !== h.lead.id));
+                      toast.success("Follow-up cleared");
+                    });
+                  }}
+                >
+                  Done
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
+      {staleRetry.length > 0 ? (
+        <Card className="space-y-2 border-slate-200 bg-slate-50/80 p-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+            <RefreshCw className="size-4" /> Retry today · stale / no-answer ×3
+          </div>
+          <ul className="flex flex-wrap gap-2">
+            {staleRetry.slice(0, 12).map((s) => (
+              <li key={s.lead.id}>
+                <button
+                  type="button"
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs shadow-sm hover:border-navy-300"
+                  onClick={() => focusLeadFromStrip(s.lead)}
+                >
+                  <span className="font-semibold text-navy-900">{s.lead.business_name}</span>
+                  <span className="mt-0.5 block text-[10px] uppercase tracking-wide text-slate-500">
+                    {s.reason === "no_answer_x3" ? `No answer ×${s.noAnswerCount}` : "Untouched 7+ days"} ·{" "}
+                    {s.score.tier}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
       {schemaMissing ? (
         <Card className="border-amber-300 bg-amber-50 p-5 text-amber-950">
           <p className="font-semibold">Database upgrade required</p>
@@ -171,6 +292,7 @@ export function TodayWorkspace({
           <ul className="mt-2 list-disc space-y-1 pl-5 font-mono text-xs">
             <li>supabase/migrations/20260318000007_sales_queue_scoring.sql</li>
             <li>supabase/migrations/20260318000008_sales_import_and_carry.sql</li>
+            <li>supabase/migrations/20260318000009_lost_reason_and_speed.sql</li>
           </ul>
         </Card>
       ) : !hasQueue ? (
@@ -240,6 +362,8 @@ export function TodayWorkspace({
                 key={active.item.id}
                 card={active}
                 pending={pending}
+                whatsappTemplate={whatsappTemplate}
+                callerName={callerName}
                 onDone={(status, meta) => {
                   markLocalDone(active.item.id, status, meta);
                 }}
@@ -286,9 +410,13 @@ function LeadWorkCard({
   card,
   pending,
   onDone,
+  whatsappTemplate,
+  callerName,
 }: {
   card: TodayQueueCard;
   pending: boolean;
+  whatsappTemplate: string;
+  callerName: string;
   onDone: (
     status: "called" | "skipped",
     meta?: { outcome?: CallOutcome; mappedStatus?: string },
@@ -296,6 +424,12 @@ function LeadWorkCard({
 }) {
   const { lead, item, score, attempts } = card;
   const tel = telHref(lead.public_phone);
+  const playbook = playbookForCategory(lead.category);
+  const waMessage = buildWhatsAppMessage(whatsappTemplate, lead.business_name, callerName, {
+    pitch: lead.suggested_pitch || playbook?.pitch,
+    followupNote: lead.whatsapp_followup,
+  });
+  const wa = whatsAppHref(lead.public_phone, waMessage);
   const website = safeHttpUrl(lead.website_url);
   const source = safeHttpUrl(lead.source_url);
   const [outcome, setOutcome] = useState<CallOutcome>("No answer");
@@ -303,12 +437,29 @@ function LeadWorkCard({
   const [followup, setFollowup] = useState("");
   const [followupTime, setFollowupTime] = useState("");
   const [method, setMethod] = useState<string>("call");
+  const [lostReason, setLostReason] = useState<LostReason | "">("");
   const [skipReason, setSkipReason] = useState<SkipReason>("Business unavailable");
   const [skipExplain, setSkipExplain] = useState("");
   const [mode, setMode] = useState<"call" | "skip">("call");
+  const [showQuote, setShowQuote] = useState(false);
   const [busy, startTransition] = useTransition();
 
+  function onOutcomeChange(v: CallOutcome) {
+    setOutcome(v);
+    const suggested = suggestFollowupDefaults(v, todayIST());
+    if (suggested && !followup) {
+      setFollowup(suggested.date);
+      setFollowupTime(suggested.time);
+      setMethod(suggested.method);
+    }
+    if (!outcomeRequiresLostReason(v)) setLostReason("");
+  }
+
   function saveCall() {
+    if (outcomeRequiresLostReason(outcome) && !lostReason) {
+      toast.error("Select a lost reason");
+      return;
+    }
     startTransition(async () => {
       const res = await recordCallAttemptAction({
         leadId: lead.id,
@@ -320,14 +471,21 @@ function LeadWorkCard({
         followupMethod: (FOLLOWUP_METHODS.includes(method as (typeof FOLLOWUP_METHODS)[number])
           ? (method as (typeof FOLLOWUP_METHODS)[number])
           : null),
+        lostReason: lostReason || null,
       });
       if (!res.ok) {
         toast.error(res.error);
         return;
       }
-      toast.success(`Call logged · ${res.data.mappedStatus}`);
+      const bits = [`Call logged · ${res.data.mappedStatus}`];
+      if (res.data.followupDate) bits.push(`callback ${res.data.followupDate}`);
+      toast.success(bits.join(" · "));
       setNote("");
-      onDone("called", { outcome: res.data.outcome, mappedStatus: res.data.mappedStatus });
+      if (res.data.needsQuote) {
+        setShowQuote(true);
+      } else {
+        onDone("called", { outcome: res.data.outcome, mappedStatus: res.data.mappedStatus });
+      }
     });
   }
 
@@ -365,14 +523,38 @@ function LeadWorkCard({
             {item.reason_bucket ? <Badge variant="teal">{item.reason_bucket}</Badge> : null}
           </div>
         </div>
-        {tel ? (
-          <Button asChild className="min-h-11">
-            <a href={tel}>
-              <Phone /> Call {formatPhoneDisplay(lead.public_phone)}
-            </a>
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {tel ? (
+            <Button asChild className="min-h-11">
+              <a href={tel}>
+                <Phone /> Call {formatPhoneDisplay(lead.public_phone)}
+              </a>
+            </Button>
+          ) : null}
+          {wa ? (
+            <Button asChild variant="outline" className="min-h-11">
+              <a href={wa} target="_blank" rel="noopener noreferrer">
+                <MessageCircle /> WhatsApp
+              </a>
+            </Button>
+          ) : null}
+        </div>
       </div>
+
+      {playbook ? (
+        <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+            Niche playbook · {playbook.label}
+          </p>
+          <p className="mt-2 text-sm text-slate-800">{playbook.pitch}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{playbook.typicalPriceHint}</p>
+          <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-700">
+            {playbook.objections.map((o) => (
+              <li key={o}>{o}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       <div className="rounded-lg border border-border bg-surface/70 p-3">
         <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Why prioritized</p>
@@ -382,6 +564,17 @@ function LeadWorkCard({
           ))}
         </ul>
       </div>
+
+      {showQuote ? (
+        <QuickQuotePanel
+          leadId={lead.id}
+          defaultAmount={lead.starting_price_inr}
+          onDone={() => {
+            setShowQuote(false);
+            onDone("called", { outcome: "Quotation requested", mappedStatus: "Quote requested" });
+          }}
+        />
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Info label="Suggested price" value={formatINR(lead.starting_price_inr)} />
@@ -439,7 +632,7 @@ function LeadWorkCard({
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <Label>Outcome (required)</Label>
-                <Select value={outcome} onValueChange={(v) => setOutcome(v as CallOutcome)}>
+                <Select value={outcome} onValueChange={(v) => onOutcomeChange(v as CallOutcome)}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
@@ -452,6 +645,23 @@ function LeadWorkCard({
                   </SelectContent>
                 </Select>
               </div>
+              {outcomeRequiresLostReason(outcome) ? (
+                <div className="space-y-1.5">
+                  <Label>Lost reason (required)</Label>
+                  <Select value={lostReason} onValueChange={(v) => setLostReason(v as LostReason)}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Why lost?" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LOST_REASONS.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {r}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
               <div className="space-y-1.5">
                 <Label htmlFor="call-note">Notes / next action</Label>
                 <Textarea id="call-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />

@@ -102,6 +102,8 @@ export async function createQuotation(input: z.infer<typeof quoteSchema>) {
   revalidatePath("/quotations");
   revalidatePath("/leads");
   revalidatePath("/overview");
+  revalidatePath("/today");
+  revalidatePath("/pipeline");
   return { ok: true as const, data: data as Quotation };
 }
 

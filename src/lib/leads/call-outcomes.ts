@@ -80,3 +80,31 @@ export function outcomeNeedsFollowup(outcome: CallOutcome): boolean {
     outcome === "No answer"
   );
 }
+
+/** Default follow-up date/time when sales leaves them blank on callback-style outcomes. */
+export function suggestFollowupDefaults(
+  outcome: CallOutcome,
+  today: string,
+): { date: string; time: string; method: FollowupMethod } | null {
+  if (!outcomeNeedsFollowup(outcome)) return null;
+  const addDays = (base: string, n: number) => {
+    const [y, m, d] = base.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + n));
+    return dt.toISOString().slice(0, 10);
+  };
+  switch (outcome) {
+    case "Callback requested":
+      return { date: addDays(today, 1), time: "11:00", method: "call" };
+    case "Demo scheduled":
+      return { date: addDays(today, 2), time: "15:00", method: "meeting" };
+    case "Quotation requested":
+      return { date: addDays(today, 1), time: "12:00", method: "whatsapp" };
+    case "Connected — Interested":
+      return { date: addDays(today, 1), time: "11:30", method: "call" };
+    case "Busy":
+    case "No answer":
+      return { date: addDays(today, 1), time: "10:30", method: "call" };
+    default:
+      return null;
+  }
+}

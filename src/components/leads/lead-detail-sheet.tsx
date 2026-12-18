@@ -30,6 +30,7 @@ import { describeActivity, humanizeAction } from "@/lib/leads/activity";
 import { CALL_STATUSES, WEBSITE_STATUSES, deriveNextAction, type CallStatus, type WebsiteStatus } from "@/lib/leads/status";
 import { formatINR, parseINR } from "@/lib/utils/currency";
 import { formatDateIST, formatDateTimeIST, toDateInputValue } from "@/lib/utils/dates";
+import { buildWhatsAppMessage } from "@/lib/leads/whatsapp";
 import { formatPhoneDisplay, telHref, whatsAppHref } from "@/lib/utils/phone";
 import { safeHttpUrl } from "@/lib/utils/urls";
 import type { Lead, LeadActivity, Payment, Quotation } from "@/types/database";
@@ -301,10 +302,6 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
       </SheetContent>
     </Sheet>
   );
-}
-
-function buildWhatsAppMessage(template: string, businessName: string, callerName: string): string {
-  return template.replaceAll("{{business_name}}", businessName).replaceAll("{{caller_name}}", callerName);
 }
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {

@@ -7,20 +7,27 @@ import { CallStatusBadge } from "@/components/common/lead-badges";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
 import { TableSkeleton } from "@/components/common/skeletons";
+import { WarmPipelineBoard, WarmPipelineEmpty, WARM_COLUMNS } from "@/components/pipeline/warm-pipeline-board";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { requireMembership } from "@/lib/auth/session";
+import { createClient } from "@/lib/supabase/server";
 import { getPipelineBreakdown } from "@/lib/leads/queries";
 import { CALL_STATUSES } from "@/lib/leads/status";
+import type { Lead } from "@/types/database";
 
-export const metadata: Metadata = { title: "Pipeline" };
+export const metadata: Metadata = { title: "Warm Pipeline" };
+export const dynamic = "force-dynamic";
 
 export default function PipelinePage() {
   return (
     <>
-      <PageHeader title="Pipeline" description="Active (non-archived) leads by call status." />
-      <Suspense fallback={<TableSkeleton rows={11} />}>
+      <PageHeader
+        title="Warm Pipeline"
+        description="Interest → Demo → Quote → Won. Move warm leads so nothing dies after a good call."
+      />
+      <Suspense fallback={<TableSkeleton rows={8} />}>
         <PipelineContent />
       </Suspense>
     </>
@@ -28,16 +35,53 @@ export default function PipelinePage() {
 }
 
 async function PipelineContent() {
-  const { membership } = await requireMembership();
-  const counts = await getPipelineBreakdown(membership.workspace_id);
-  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const { user, membership } = await requireMembership();
+  const isAdmin = membership.role === "ADMIN";
+  const supabase = await createClient();
 
+  let warmQuery = supabase
+    .from("leads")
+    .select(
+      "id, business_name, city_state, category, public_phone, starting_price_inr, call_status, assigned_to, next_followup_at, version, updated_at",
+    )
+    .eq("workspace_id", membership.workspace_id)
+    .is("archived_at", null)
+    .is("deleted_at", null)
+    .in(
+      "call_status",
+      WARM_COLUMNS.map((c) => c.status),
+    )
+    .order("updated_at", { ascending: false })
+    .limit(300);
+
+  if (!isAdmin) {
+    warmQuery = warmQuery.eq("assigned_to", user.id);
+  }
+
+  const [{ data: warmLeads }, counts] = await Promise.all([
+    warmQuery,
+    isAdmin ? getPipelineBreakdown(membership.workspace_id) : Promise.resolve({} as Record<string, number>),
+  ]);
+
+  const warm = (warmLeads ?? []) as Lead[];
+
+  return (
+    <div className="space-y-6">
+      {warm.length === 0 ? <WarmPipelineEmpty /> : <WarmPipelineBoard leads={warm} />}
+
+      {isAdmin ? <AdminPipelineCounts counts={counts} /> : null}
+    </div>
+  );
+}
+
+function AdminPipelineCounts({ counts }: { counts: Record<string, number> }) {
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
   if (total === 0) {
     return (
       <EmptyState
         icon={GitBranch}
-        title="Your pipeline is empty"
-        description="Add or import leads to see how they move through call statuses."
+        title="Full pipeline empty"
+        description="Import leads to see status breakdown."
         action={
           <Button asChild variant="accent">
             <Link href="/leads">Go to leads</Link>
@@ -48,7 +92,6 @@ async function PipelineContent() {
   }
 
   const rows = CALL_STATUSES.map((s) => ({ status: s, count: counts[s] ?? 0 }));
-  // Any status stored in the DB that this build doesn't know about must still be counted, not hidden.
   const known = new Set<string>(CALL_STATUSES);
   for (const [status, count] of Object.entries(counts)) {
     if (!known.has(status)) rows.push({ status: status as (typeof CALL_STATUSES)[number], count });
@@ -59,7 +102,7 @@ async function PipelineContent() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle>Leads by status</CardTitle>
+          <CardTitle>All statuses</CardTitle>
           <CardDescription>{total} active leads</CardDescription>
         </CardHeader>
         <CardContent>
@@ -69,7 +112,7 @@ async function PipelineContent() {
       <Card>
         <CardHeader>
           <CardTitle>Counts</CardTitle>
-          <CardDescription>Select a status to list its leads</CardDescription>
+          <CardDescription>Open a status list</CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-2">
           <Table>

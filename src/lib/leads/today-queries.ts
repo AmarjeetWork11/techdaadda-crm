@@ -26,9 +26,142 @@ export interface TodayQueueCard {
   attempts: CallAttempt[];
 }
 
+export interface TodayHotLead {
+  lead: Lead;
+  kind: "overdue" | "due_today" | "callback";
+  score: ReturnType<typeof calculateLeadScore>;
+}
+
+export interface TodayStaleLead {
+  lead: Lead;
+  reason: "no_answer_x3" | "untouched_7d";
+  noAnswerCount: number;
+  score: ReturnType<typeof calculateLeadScore>;
+}
+
+const CLOSED = ["Won", "Lost", "Do not contact", "Invalid number"] as const;
+
+const TODAY_LEAD_COLS =
+  "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup, lost_reason";
+
+async function loadHotAndStale(workspaceId: string, userId: string, day: string) {
+  const supabase = await createClient();
+  const weekAgo = (() => {
+    const [y, m, d] = day.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d - 7)).toISOString().slice(0, 10);
+  })();
+
+  let followLeads: Lead[] = [];
+  {
+    const res = await supabase
+      .from("leads")
+      .select(TODAY_LEAD_COLS)
+      .eq("workspace_id", workspaceId)
+      .eq("assigned_to", userId)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .is("followup_completed_at", null)
+      .not("next_followup_at", "is", null)
+      .lte("next_followup_at", day)
+      .order("next_followup_at", { ascending: true })
+      .limit(60);
+    if (res.error && /lost_reason|does not exist/i.test(res.error.message)) {
+      const fallback = await supabase
+        .from("leads")
+        .select(
+          "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup",
+        )
+        .eq("workspace_id", workspaceId)
+        .eq("assigned_to", userId)
+        .is("archived_at", null)
+        .is("deleted_at", null)
+        .is("followup_completed_at", null)
+        .not("next_followup_at", "is", null)
+        .lte("next_followup_at", day)
+        .order("next_followup_at", { ascending: true })
+        .limit(60);
+      followLeads = (fallback.data ?? []) as Lead[];
+    } else {
+      followLeads = (res.data ?? []) as Lead[];
+    }
+  }
+
+  const closedSet = new Set<string>(CLOSED);
+  const hotFollowups: TodayHotLead[] = followLeads
+    .filter((l) => !closedSet.has(l.call_status))
+    .slice(0, 40)
+    .map((l) => {
+      const kind: TodayHotLead["kind"] =
+        l.next_followup_at && l.next_followup_at < day
+          ? "overdue"
+          : l.call_status === "Follow-up" || l.call_status === "Management call"
+            ? "callback"
+            : "due_today";
+      return { lead: l, kind, score: calculateLeadScore(l, day) };
+    });
+
+  const { data: staleCandidates } = await supabase
+    .from("leads")
+    .select(TODAY_LEAD_COLS)
+    .eq("workspace_id", workspaceId)
+    .eq("assigned_to", userId)
+    .is("archived_at", null)
+    .is("deleted_at", null)
+    .in("call_status", ["Not called", "No answer", "Follow-up"])
+    .or(`last_call_at.is.null,last_call_at.lt.${weekAgo}T00:00:00+05:30`)
+    .limit(80);
+
+  const staleIds = (staleCandidates ?? []).map((l) => l.id);
+  const noAnswerByLead = new Map<string, number>();
+  if (staleIds.length > 0) {
+    const { data: naAttempts } = await supabase
+      .from("call_attempts")
+      .select("lead_id, outcome")
+      .eq("workspace_id", workspaceId)
+      .in("lead_id", staleIds)
+      .in("outcome", ["No answer", "Busy"]);
+    for (const a of naAttempts ?? []) {
+      noAnswerByLead.set(a.lead_id, (noAnswerByLead.get(a.lead_id) ?? 0) + 1);
+    }
+  }
+
+  const hotIds = new Set(hotFollowups.map((h) => h.lead.id));
+  const staleRetry: TodayStaleLead[] = [];
+  for (const raw of staleCandidates ?? []) {
+    const lead = raw as Lead;
+    if (hotIds.has(lead.id)) continue;
+    const na = noAnswerByLead.get(lead.id) ?? 0;
+    const untouched =
+      !lead.last_call_at || lead.last_call_at.slice(0, 10) < weekAgo;
+    if (na >= 3) {
+      staleRetry.push({
+        lead,
+        reason: "no_answer_x3",
+        noAnswerCount: na,
+        score: calculateLeadScore(lead, day),
+      });
+    } else if (untouched) {
+      staleRetry.push({
+        lead,
+        reason: "untouched_7d",
+        noAnswerCount: na,
+        score: calculateLeadScore(lead, day),
+      });
+    }
+    if (staleRetry.length >= 20) break;
+  }
+  staleRetry.sort((a, b) => b.score.effectiveScore - a.score.effectiveScore);
+
+  return { hotFollowups, staleRetry };
+}
+
 export async function getTodayQueueBundle(workspaceId: string, userId: string) {
   const supabase = await createClient();
   const day = todayIST();
+  const side = await loadHotAndStale(workspaceId, userId, day).catch(() => ({
+    hotFollowups: [] as TodayHotLead[],
+    staleRetry: [] as TodayStaleLead[],
+  }));
 
   const { data: queue, error: queueError } = await supabase
     .from("daily_call_queues")
@@ -46,6 +179,8 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
         cards: [] as TodayQueueCard[],
         stats: emptyStats(30),
         report: null,
+        hotFollowups: [] as TodayHotLead[],
+        staleRetry: [] as TodayStaleLead[],
         schemaMissing: true as const,
       };
     }
@@ -58,13 +193,14 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
       cards: [] as TodayQueueCard[],
       stats: emptyStats(30),
       report: null,
+      hotFollowups: side.hotFollowups,
+      staleRetry: side.staleRetry,
       schemaMissing: false as const,
     };
   }
 
   const { start, end } = istDayRange(day);
-  const LEAD_COLS =
-    "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, assigned_to";
+  const LEAD_COLS = TODAY_LEAD_COLS;
 
   const [itemsRes, dayAttemptsRes, reportRes] = await Promise.all([
     supabase
@@ -104,7 +240,17 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
         .order("created_at", { ascending: false })
         .limit(240),
     ]);
-    leads = (leadsRes.data ?? []) as Lead[];
+    if (leadsRes.error && /lost_reason|does not exist/i.test(leadsRes.error.message)) {
+      const fallback = await supabase
+        .from("leads")
+        .select(
+          "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup",
+        )
+        .in("id", leadIds);
+      leads = (fallback.data ?? []) as Lead[];
+    } else {
+      leads = (leadsRes.data ?? []) as Lead[];
+    }
     attempts = (attemptsRes.data ?? []) as CallAttempt[];
   }
 
@@ -162,6 +308,8 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     cards,
     stats,
     report: (reportRes.data as DailyEmployeeReport | null) ?? null,
+    hotFollowups: side.hotFollowups,
+    staleRetry: side.staleRetry,
     schemaMissing: false as const,
   };
 }
