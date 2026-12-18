@@ -36,7 +36,7 @@ const sheetVariants = cva(
           "inset-x-0 bottom-0 border-t data-[state=open]:animate-sheet-bottom-in data-[state=closed]:animate-sheet-bottom-out",
         left: "inset-y-0 left-0 h-full w-3/4 max-w-sm border-r data-[state=open]:animate-sheet-left-in data-[state=closed]:animate-sheet-left-out",
         right:
-          "inset-y-0 right-0 h-full w-full max-w-md border-l data-[state=open]:animate-sheet-right-in data-[state=closed]:animate-sheet-right-out",
+          "inset-y-0 right-0 h-full w-full max-w-none border-l pb-[env(safe-area-inset-bottom)] data-[state=open]:animate-sheet-right-in data-[state=closed]:animate-sheet-right-out sm:max-w-md",
       },
     },
     defaultVariants: { side: "right" },

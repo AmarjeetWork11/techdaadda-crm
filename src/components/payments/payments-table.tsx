@@ -64,65 +64,113 @@ export function PaymentsTable({ payments }: { payments: PaymentRow[] }) {
 
   return (
     <>
-      <Card>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Business</TableHead>
-              <TableHead className="text-right">Amount</TableHead>
-              <TableHead>Paid on</TableHead>
-              <TableHead>Method</TableHead>
-              <TableHead>Reference</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {payments.map((p) => {
-              const voided = Boolean(p.voided_at);
-              return (
-                <TableRow key={p.id} className={voided ? "text-muted-foreground" : undefined}>
-                  <TableCell className="max-w-[16rem] font-medium">
+      <Card className="overflow-hidden p-0">
+        <ul className="divide-y divide-border md:hidden">
+          {payments.map((p) => {
+            const voided = Boolean(p.voided_at);
+            return (
+              <li key={p.id} className={`p-3.5 ${voided ? "opacity-70" : ""}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
                     {p.leads ? (
                       <Link
                         href={`/leads?lead=${p.leads.id}`}
-                        className="block truncate text-navy-900 hover:text-accent-strong hover:underline"
+                        className="font-semibold text-navy-900 hover:text-accent-strong hover:underline"
                       >
                         {p.leads.business_name}
                       </Link>
                     ) : (
-                      "—"
+                      <p className="font-semibold">—</p>
                     )}
-                  </TableCell>
-                  <TableCell className={`whitespace-nowrap text-right tabular-nums ${voided ? "line-through" : ""}`}>
-                    {formatINR(p.amount_inr)}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">{formatDateIST(p.paid_at)}</TableCell>
-                  <TableCell>{p.method ?? "—"}</TableCell>
-                  <TableCell className="max-w-[12rem] truncate">{p.reference ?? "—"}</TableCell>
-                  <TableCell>
-                    {voided ? (
-                      <Badge variant="red" title={p.void_reason ?? undefined}>
-                        Voided
-                      </Badge>
-                    ) : (
-                      <Badge variant="green">Received</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {voided ? (
-                      <span className="text-xs">{p.void_reason ?? ""}</span>
-                    ) : (
-                      <Button type="button" size="sm" variant="outline" onClick={() => setTarget(p)}>
-                        <Ban /> Void
-                      </Button>
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+                    <p className={`mt-1 text-base font-bold tabular-nums ${voided ? "line-through" : "text-navy-900"}`}>
+                      {formatINR(p.amount_inr)}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {formatDateIST(p.paid_at)}
+                      {p.method ? ` · ${p.method}` : ""}
+                      {p.reference ? ` · ${p.reference}` : ""}
+                    </p>
+                  </div>
+                  {voided ? (
+                    <Badge variant="red" title={p.void_reason ?? undefined}>
+                      Voided
+                    </Badge>
+                  ) : (
+                    <Badge variant="green">Received</Badge>
+                  )}
+                </div>
+                {!voided ? (
+                  <Button type="button" size="sm" variant="outline" className="mt-3 min-h-10 w-full" onClick={() => setTarget(p)}>
+                    <Ban /> Void payment
+                  </Button>
+                ) : p.void_reason ? (
+                  <p className="mt-2 text-xs text-muted-foreground">{p.void_reason}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="hidden md:block">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Business</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Paid on</TableHead>
+                <TableHead>Method</TableHead>
+                <TableHead>Reference</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {payments.map((p) => {
+                const voided = Boolean(p.voided_at);
+                return (
+                  <TableRow key={p.id} className={voided ? "text-muted-foreground" : undefined}>
+                    <TableCell className="max-w-[16rem] font-medium">
+                      {p.leads ? (
+                        <Link
+                          href={`/leads?lead=${p.leads.id}`}
+                          className="block truncate text-navy-900 hover:text-accent-strong hover:underline"
+                        >
+                          {p.leads.business_name}
+                        </Link>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                    <TableCell className={`whitespace-nowrap text-right tabular-nums ${voided ? "line-through" : ""}`}>
+                      {formatINR(p.amount_inr)}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">{formatDateIST(p.paid_at)}</TableCell>
+                    <TableCell>{p.method ?? "—"}</TableCell>
+                    <TableCell className="max-w-[12rem] truncate">{p.reference ?? "—"}</TableCell>
+                    <TableCell>
+                      {voided ? (
+                        <Badge variant="red" title={p.void_reason ?? undefined}>
+                          Voided
+                        </Badge>
+                      ) : (
+                        <Badge variant="green">Received</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {voided ? (
+                        <span className="text-xs">{p.void_reason ?? ""}</span>
+                      ) : (
+                        <Button type="button" size="sm" variant="outline" onClick={() => setTarget(p)}>
+                          <Ban /> Void
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
       </Card>
 
       <AlertDialog open={target !== null} onOpenChange={(o) => (o ? undefined : close())}>

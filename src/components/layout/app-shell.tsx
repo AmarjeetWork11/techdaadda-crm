@@ -22,7 +22,10 @@ export function AppShell({ children, user, workspaceName }: AppShellProps) {
             role={user.role}
             workspaceName={workspaceName}
           />
-          <main id="main-content" className="flex-1 px-3 py-5 sm:px-6 sm:py-6">
+          <main
+            id="main-content"
+            className="flex-1 px-3 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-6"
+          >
             <div className="mx-auto w-full max-w-7xl">{children}</div>
           </main>
         </div>

@@ -130,7 +130,11 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
         </div>
       </form>
 
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick status filters">
+      <div
+        className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        role="group"
+        aria-label="Quick status filters"
+      >
         <QuickChip
           active={!state.status}
           onClick={() => go({ status: "" })}
@@ -146,7 +150,7 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
         ))}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
         <FilterSelect label="Call status" value={state.status} onChange={pick("status")} allLabel="All statuses">
           {CALL_STATUSES.map((s) => (
             <SelectItem key={s} value={s}>
@@ -232,7 +236,7 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
       </div>
 
       {advancedOpen ? (
-        <div className="grid grid-cols-2 gap-3 rounded-lg border border-dashed border-border bg-surface/80 p-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-dashed border-border bg-surface/80 p-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
           <FilterSelect label="Website status" value={state.website} onChange={pick("website")} allLabel="Any website">
             {WEBSITE_STATUSES.map((s) => (
               <SelectItem key={s} value={s}>
@@ -356,7 +360,7 @@ function QuickChip({
       type="button"
       onClick={onClick}
       className={cn(
-        "rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors",
+        "shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors",
         active
           ? "border-navy-900 bg-navy-900 text-white"
           : "border-border bg-white text-slate-700 hover:border-navy-300 hover:bg-navy-50",

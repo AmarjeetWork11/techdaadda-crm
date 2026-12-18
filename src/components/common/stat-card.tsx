@@ -23,10 +23,12 @@ interface StatCardProps {
 
 export function StatCard({ label, value, hint, tone = "default", href }: StatCardProps) {
   const body = (
-    <Card className={cn("h-full p-4", href && "transition-colors hover:border-accent")}>
-      <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">{label}</p>
-      <p className={cn("mt-1.5 text-2xl font-bold tabular-nums", TONE_CLASS[tone])}>{value}</p>
-      {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
+    <Card className={cn("h-full p-3 sm:p-4", href && "transition-colors hover:border-accent")}>
+      <p className="text-[10px] font-semibold uppercase leading-tight tracking-wide text-slate-600 sm:text-xs">
+        {label}
+      </p>
+      <p className={cn("mt-1.5 text-xl font-bold tabular-nums sm:text-2xl", TONE_CLASS[tone])}>{value}</p>
+      {hint ? <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground sm:text-xs">{hint}</p> : null}
     </Card>
   );
   return href ? (

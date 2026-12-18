@@ -138,7 +138,7 @@ export function LeadsWorkspace({
 
       {activeId && loadingDetail && !(activeDetail && activeDetail.lead.id === activeId) ? (
         <div
-          className="fixed inset-y-0 right-0 z-50 w-full border-l border-border bg-background p-6 shadow-xl sm:max-w-2xl"
+          className="fixed inset-y-0 right-0 z-50 w-full border-l border-border bg-background p-4 shadow-xl sm:max-w-2xl sm:p-6"
           role="status"
           aria-label="Loading lead"
         >

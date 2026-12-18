@@ -31,7 +31,7 @@ export function MobileNav({ role, workspaceName }: MobileNavProps) {
           <Menu />
         </Button>
       </SheetTrigger>
-      <SheetContent side="left" className="w-72 gap-0 p-0">
+      <SheetContent side="left" className="flex w-[min(20rem,100vw)] max-w-none flex-col gap-0 p-0 pt-[env(safe-area-inset-top)]">
         <SheetHeader className="border-b border-border p-4">
           <SheetTitle className="sr-only">Navigation</SheetTitle>
           <SheetDescription className="sr-only">
@@ -39,12 +39,12 @@ export function MobileNav({ role, workspaceName }: MobileNavProps) {
           </SheetDescription>
           <BrandLink />
         </SheetHeader>
-        <div className="flex-1 overflow-y-auto p-3">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
           <NavLinks role={role} onNavigate={() => setOpen(false)} />
         </div>
-        <div className="border-t border-border px-4 py-3">
+        <div className="border-t border-border bg-navy-50/40 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspace</p>
-          <p className="truncate text-sm font-medium text-navy-900">{workspaceName}</p>
+          <p className="mt-0.5 truncate text-sm font-medium text-navy-900">{workspaceName}</p>
         </div>
       </SheetContent>
     </Sheet>

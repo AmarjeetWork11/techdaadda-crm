@@ -130,18 +130,18 @@ export function LeadsTable({
           const tel = telHref(lead.public_phone);
           const caller = lead.source_caller ?? (lead.assigned_to ? memberNames[lead.assigned_to] : null);
           return (
-            <li key={lead.id} className="p-3">
+            <li key={lead.id} className="p-3.5">
               <button
                 type="button"
                 onClick={() => openLead(lead.id)}
-                className="w-full text-left"
+                className="w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <p className="font-semibold text-navy-900">{lead.business_name}</p>
+                <p className="text-[15px] font-semibold leading-snug text-navy-900">{lead.business_name}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {[lead.city_state, lead.location].filter(Boolean).join(" · ") || "No location"}
                 </p>
               </button>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <PriorityBadge status={lead.call_status} followup={lead.next_followup_at} />
                 {canEdit && !lead.archived_at ? (
                   <Select
@@ -149,7 +149,7 @@ export function LeadsTable({
                     onValueChange={(v) => changeStatus(lead, v as CallStatus)}
                     disabled={savingId === lead.id}
                   >
-                    <SelectTrigger className="h-8 w-[9.5rem] text-xs" aria-label={`Call status for ${lead.business_name}`}>
+                    <SelectTrigger className="h-9 min-w-[9.5rem] flex-1 text-xs sm:flex-none" aria-label={`Call status for ${lead.business_name}`}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -163,15 +163,23 @@ export function LeadsTable({
                 ) : (
                   <span className="text-xs">{lead.call_status}</span>
                 )}
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 {tel ? (
-                  <a href={tel} className="text-xs font-semibold text-accent-strong">
+                  <a
+                    href={tel}
+                    className="inline-flex min-h-10 flex-1 items-center justify-center rounded-md bg-navy-900 px-3 text-sm font-semibold text-white"
+                  >
                     Call {formatPhoneDisplay(lead.public_phone)}
                   </a>
                 ) : null}
+                <Button type="button" variant="outline" className="min-h-10 flex-1" onClick={() => openLead(lead.id)}>
+                  Open
+                </Button>
                 {isAdmin ? (
                   <button
                     type="button"
-                    className="ml-auto text-xs font-semibold text-red-700"
+                    className="min-h-10 px-2 text-xs font-semibold text-red-700"
                     onClick={() => setDeleteTarget(lead)}
                     disabled={savingId === lead.id}
                   >
@@ -179,7 +187,7 @@ export function LeadsTable({
                   </button>
                 ) : null}
               </div>
-              <p className="mt-1.5 text-xs text-slate-600">
+              <p className="mt-2 text-xs text-slate-600">
                 {formatINR(lead.starting_price_inr)} · {caller ?? "Unassigned"} ·{" "}
                 <FollowupLabel date={lead.next_followup_at} missingText="No follow-up" />
               </p>
@@ -328,28 +336,30 @@ export function LeadsTable({
         </AlertDialogContent>
       </AlertDialog>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5 text-sm">
-        <p className="text-muted-foreground" aria-live="polite">
+      <div className="flex flex-col gap-2 border-t border-border bg-surface px-3 py-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <p className="text-center text-muted-foreground sm:text-left" aria-live="polite">
           {from}–{to} of {total} lead{total === 1 ? "" : "s"}
         </p>
-        <nav className="flex items-center gap-2" aria-label="Pagination">
+        <nav className="grid grid-cols-[1fr_auto_1fr] items-center gap-2" aria-label="Pagination">
           <Button asChild variant="outline" size="sm" className={state.page <= 1 ? "pointer-events-none opacity-50" : undefined}>
             <Link
               href={buildLeadsHref(state, { page: state.page - 1 })}
               aria-disabled={state.page <= 1}
               tabIndex={state.page <= 1 ? -1 : undefined}
+              className="justify-center"
             >
-              <ChevronLeft /> Previous
+              <ChevronLeft /> <span className="sm:inline">Prev</span>
             </Link>
           </Button>
-          <span className="tabular-nums text-muted-foreground">
-            Page {state.page} of {pageCount}
+          <span className="px-1 text-center tabular-nums text-muted-foreground">
+            {state.page}/{pageCount}
           </span>
           <Button asChild variant="outline" size="sm" className={state.page >= pageCount ? "pointer-events-none opacity-50" : undefined}>
             <Link
               href={buildLeadsHref(state, { page: state.page + 1 })}
               aria-disabled={state.page >= pageCount}
               tabIndex={state.page >= pageCount ? -1 : undefined}
+              className="justify-center"
             >
               Next <ChevronRight />
             </Link>

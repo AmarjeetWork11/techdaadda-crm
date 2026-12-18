@@ -35,16 +35,16 @@ export function Topbar({ displayName, email, role, workspaceName }: TopbarProps)
   const { signOut, isSigningOut } = useSignOut();
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-5">
+    <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-border bg-background/95 px-2 pt-[env(safe-area-inset-top)] backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:gap-3 sm:px-5">
       <MobileNav role={role} workspaceName={workspaceName} />
 
       <Link
         href="/leads"
-        className="flex h-9 w-full max-w-md items-center gap-2 rounded-md border border-input bg-surface px-3 text-sm text-slate-600 transition-colors hover:border-accent hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-surface px-3 text-sm text-slate-600 transition-colors hover:border-accent hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:max-w-md sm:flex-none"
         aria-label="Search leads"
       >
         <Search className="size-4 shrink-0 text-slate-500" aria-hidden="true" />
-        <span className="truncate">Search leads, phone, city…</span>
+        <span className="truncate">Search leads…</span>
       </Link>
 
       <div className="ml-auto flex items-center gap-2">

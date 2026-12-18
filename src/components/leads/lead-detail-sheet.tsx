@@ -79,9 +79,13 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
 
   return (
     <Sheet open onOpenChange={handleOpenChange}>
-      <SheetContent className="w-full gap-3 overflow-y-auto sm:max-w-2xl" aria-describedby="lead-sheet-desc">
+      <SheetContent
+        className="flex w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        aria-describedby="lead-sheet-desc"
+      >
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 pb-28 pt-6 sm:px-6 sm:pb-6">
         <SheetHeader className="pr-8">
-          <SheetTitle className="text-xl">{lead.business_name}</SheetTitle>
+          <SheetTitle className="text-xl leading-snug">{lead.business_name}</SheetTitle>
           <SheetDescription id="lead-sheet-desc">
             {[lead.city_state, lead.location].filter(Boolean).join(" · ") || "No location recorded"}
             {lead.legacy_id ? ` · ID ${lead.legacy_id}` : ""}
@@ -94,7 +98,7 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
           </div>
         </SheetHeader>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="hidden flex-wrap items-center gap-2 sm:flex">
           {tel ? (
             <Button asChild variant="default" size="sm">
               <a href={tel}>
@@ -125,12 +129,20 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
           ) : null}
         </div>
 
-        <Tabs defaultValue="details" className="min-w-0">
-          <TabsList className="w-full justify-start overflow-x-auto">
-            <TabsTrigger value="details">Details</TabsTrigger>
-            <TabsTrigger value="call">Log call</TabsTrigger>
-            <TabsTrigger value="money">Quotes &amp; payments</TabsTrigger>
-            <TabsTrigger value="activity">Activity</TabsTrigger>
+        <Tabs defaultValue="call" className="min-w-0">
+          <TabsList className="grid h-auto w-full grid-cols-4 gap-1 p-1">
+            <TabsTrigger value="call" className="px-1 text-xs sm:px-3 sm:text-sm">
+              Call
+            </TabsTrigger>
+            <TabsTrigger value="details" className="px-1 text-xs sm:px-3 sm:text-sm">
+              Details
+            </TabsTrigger>
+            <TabsTrigger value="money" className="px-1 text-xs sm:px-3 sm:text-sm">
+              Money
+            </TabsTrigger>
+            <TabsTrigger value="activity" className="px-1 text-xs sm:px-3 sm:text-sm">
+              Activity
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="details" className="space-y-6">
@@ -268,6 +280,24 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        </div>
+
+        <div className="sticky bottom-0 z-10 grid grid-cols-2 gap-2 border-t border-border bg-background/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden">
+          {tel ? (
+            <Button asChild className="min-h-11">
+              <a href={tel}>
+                <Phone /> Call
+              </a>
+            </Button>
+          ) : (
+            <Button className="min-h-11" variant="outline" disabled>
+              <Phone /> No phone
+            </Button>
+          )}
+          <Button className="min-h-11" variant="outline" disabled={!waHref} onClick={() => setWaOpen(true)}>
+            <MessageCircle /> WhatsApp
+          </Button>
+        </div>
       </SheetContent>
     </Sheet>
   );

@@ -49,45 +49,71 @@ async function ActivityContent() {
   const names = new Map(members.map((m) => [m.user_id, m.display_name]));
 
   return (
-    <Card>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>When (IST)</TableHead>
-            <TableHead>Lead</TableHead>
-            <TableHead>Action</TableHead>
-            <TableHead>Details</TableHead>
-            <TableHead>By</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {(activities as ActivityRow[]).map((a) => {
-            const lead = Array.isArray(a.leads) ? a.leads[0] : a.leads;
-            const detail = describeActivity(a);
-            return (
-              <TableRow key={a.id}>
-                <TableCell className="whitespace-nowrap text-slate-700">{formatDateTimeIST(a.created_at)}</TableCell>
-                <TableCell className="max-w-[16rem] font-medium">
-                  {lead ? (
-                    <Link href={`/leads?lead=${lead.id}`} className="block truncate text-navy-900 hover:text-accent-strong hover:underline">
-                      {lead.business_name}
-                    </Link>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </TableCell>
-                <TableCell>
-                  <Badge variant="navy">{humanizeAction(a.action_type)}</Badge>
-                </TableCell>
-                <TableCell className="min-w-[14rem] max-w-[28rem] whitespace-pre-wrap break-words text-slate-700">
-                  {detail || "—"}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-slate-700">{names.get(a.actor_user_id) ?? "Unknown user"}</TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+    <Card className="overflow-hidden p-0">
+      <ul className="divide-y divide-border md:hidden">
+        {(activities as ActivityRow[]).map((a) => {
+          const lead = Array.isArray(a.leads) ? a.leads[0] : a.leads;
+          const detail = describeActivity(a);
+          return (
+            <li key={a.id} className="space-y-2 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Badge variant="navy">{humanizeAction(a.action_type)}</Badge>
+                <span className="text-xs text-muted-foreground">{formatDateTimeIST(a.created_at)}</span>
+              </div>
+              {lead ? (
+                <Link href={`/leads?lead=${lead.id}`} className="block font-semibold text-navy-900 hover:text-accent-strong hover:underline">
+                  {lead.business_name}
+                </Link>
+              ) : (
+                <p className="font-semibold text-muted-foreground">—</p>
+              )}
+              <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{detail || "—"}</p>
+              <p className="text-xs text-muted-foreground">by {names.get(a.actor_user_id) ?? "Unknown user"}</p>
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="hidden md:block">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>When (IST)</TableHead>
+              <TableHead>Lead</TableHead>
+              <TableHead>Action</TableHead>
+              <TableHead>Details</TableHead>
+              <TableHead>By</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {(activities as ActivityRow[]).map((a) => {
+              const lead = Array.isArray(a.leads) ? a.leads[0] : a.leads;
+              const detail = describeActivity(a);
+              return (
+                <TableRow key={a.id}>
+                  <TableCell className="whitespace-nowrap text-slate-700">{formatDateTimeIST(a.created_at)}</TableCell>
+                  <TableCell className="max-w-[16rem] font-medium">
+                    {lead ? (
+                      <Link href={`/leads?lead=${lead.id}`} className="block truncate text-navy-900 hover:text-accent-strong hover:underline">
+                        {lead.business_name}
+                      </Link>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="navy">{humanizeAction(a.action_type)}</Badge>
+                  </TableCell>
+                  <TableCell className="min-w-[14rem] max-w-[28rem] whitespace-pre-wrap break-words text-slate-700">
+                    {detail || "—"}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap text-slate-700">{names.get(a.actor_user_id) ?? "Unknown user"}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
     </Card>
   );
 }
