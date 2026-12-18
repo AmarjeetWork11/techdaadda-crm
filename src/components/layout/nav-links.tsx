@@ -28,16 +28,22 @@ export function NavLinks({ role, onNavigate, className }: NavLinksProps) {
             onClick={onNavigate}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "group flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "bg-navy-900 text-white shadow-sm"
                 : "text-slate-700 hover:bg-navy-50 hover:text-navy-900",
             )}
           >
+            {active ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-[#1D6FE9]"
+              />
+            ) : null}
             <Icon
               className={cn(
                 "size-4 shrink-0",
-                active ? "text-teal-300" : "text-slate-500 group-hover:text-accent-strong",
+                active ? "text-[#5BA0FF]" : "text-slate-500 group-hover:text-accent-strong",
               )}
               aria-hidden="true"
             />

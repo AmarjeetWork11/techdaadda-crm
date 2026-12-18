@@ -17,9 +17,9 @@ export function Sidebar({ role, workspaceName }: SidebarProps) {
       <div className="flex-1 overflow-y-auto p-3">
         <NavLinks role={role} />
       </div>
-      <div className="border-t border-border px-4 py-3">
+      <div className="border-t border-border bg-navy-50/40 px-4 py-3">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspace</p>
-        <p className="truncate text-sm font-medium text-navy-900">{workspaceName}</p>
+        <p className="mt-0.5 truncate text-sm font-medium text-navy-900">{workspaceName}</p>
       </div>
     </aside>
   );
