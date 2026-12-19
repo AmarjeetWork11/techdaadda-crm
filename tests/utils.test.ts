@@ -9,6 +9,7 @@ import {
   derivePriority,
   normalizeCallStatus,
   prioritySortKey,
+  salesListStatusRank,
 } from "@/lib/leads/status";
 import { CSV_FIELD_KEYS, mapCsvHeaders } from "@/types/csv";
 
@@ -86,6 +87,14 @@ describe("lead status", () => {
     expect(prioritySortKey("Follow-up", "2026-12-17", today)).toBe(2);
     expect(prioritySortKey("Follow-up", "2026-12-25", today)).toBe(3);
     expect(prioritySortKey("Lost", null, today)).toBe(9);
+  });
+});
+
+describe("sales list status order", () => {
+  it("puts not called first and quote/lost last", () => {
+    const statuses = ["Lost", "Quote sent", "Not called", "Quote requested", "No answer"];
+    const ranked = [...statuses].sort((a, b) => salesListStatusRank(a) - salesListStatusRank(b));
+    expect(ranked).toEqual(["Not called", "No answer", "Quote requested", "Quote sent", "Lost"]);
   });
 });
 

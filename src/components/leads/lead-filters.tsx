@@ -82,8 +82,11 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
     }, 280);
   }
 
-  const activeCount = countActiveFilters(state);
-  const pick = (key: keyof LeadUrlState) => (value: string) => go({ [key]: value === ALL ? "" : value });
+  const defaultStatus = isAdmin ? "" : "Not called";
+  const activeCount = countActiveFilters(state, defaultStatus);
+  const allStatusValue = isAdmin ? "" : "all";
+  const pick = (key: keyof LeadUrlState) => (value: string) =>
+    go({ [key]: value === ALL ? (key === "status" ? allStatusValue : "") : value });
 
   return (
     <div
@@ -136,22 +139,27 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
         aria-label="Quick status filters"
       >
         <QuickChip
-          active={!state.status}
-          onClick={() => go({ status: "" })}
+          active={!state.status || state.status === "all"}
+          onClick={() => go({ status: allStatusValue })}
           label="All"
         />
         {QUICK_STATUSES.map((s) => (
           <QuickChip
             key={s}
             active={state.status === s}
-            onClick={() => go({ status: state.status === s ? "" : s })}
+            onClick={() => go({ status: state.status === s ? allStatusValue : s })}
             label={s}
           />
         ))}
       </div>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
-        <FilterSelect label="Call status" value={state.status} onChange={pick("status")} allLabel="All statuses">
+        <FilterSelect
+          label="Call status"
+          value={state.status === "all" ? "" : state.status}
+          onChange={pick("status")}
+          allLabel="All statuses"
+        >
           {CALL_STATUSES.map((s) => (
             <SelectItem key={s} value={s}>
               {s}

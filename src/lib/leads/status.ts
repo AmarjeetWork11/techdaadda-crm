@@ -116,6 +116,39 @@ export function deriveNextAction(
   }
 }
 
+/**
+ * Sales "All" list order: uncalled work first, quote/lost last.
+ * Lower number = earlier in the list.
+ */
+export function salesListStatusRank(status: string | null | undefined): number {
+  switch (status) {
+    case "Not called":
+      return 0;
+    case "No answer":
+      return 1;
+    case "Follow-up":
+      return 2;
+    case "Interested":
+      return 3;
+    case "Management call":
+      return 4;
+    case "Won":
+      return 5;
+    case "Do not contact":
+      return 6;
+    case "Invalid number":
+      return 7;
+    case "Quote requested":
+      return 8;
+    case "Quote sent":
+      return 9;
+    case "Lost":
+      return 10;
+    default:
+      return 11;
+  }
+}
+
 /** Mirrors `public.priority_sort_key` (lower = work it first). */
 export function prioritySortKey(
   status: string | null | undefined,

@@ -73,7 +73,7 @@ export function parseLeadSearchParams(raw: RawSearchParams): LeadUrlState & { le
   const uuidLike = /^[0-9a-f-]{36}$/i.test(assignee);
   return {
     q: sanitizeSearch(first(raw.q)),
-    status: oneOf(first(raw.status), CALL_STATUSES),
+    status: oneOf(first(raw.status), [...CALL_STATUSES, "all"] as const),
     website: oneOf(first(raw.website), WEBSITE_STATUSES),
     assignee: assignee === "unassigned" || uuidLike ? assignee : "",
     category: first(raw.category).slice(0, 120),
@@ -94,7 +94,7 @@ export function parseLeadSearchParams(raw: RawSearchParams): LeadUrlState & { le
 export function toLeadFilters(s: LeadUrlState): LeadFilters {
   return {
     q: s.q || undefined,
-    callStatus: s.status || undefined,
+    callStatus: s.status && s.status !== "all" ? s.status : undefined,
     websiteStatus: s.website || undefined,
     assignee: s.assignee || undefined,
     category: s.category || undefined,
@@ -111,10 +111,10 @@ export function toLeadFilters(s: LeadUrlState): LeadFilters {
   };
 }
 
-export function countActiveFilters(state: LeadUrlState): number {
+export function countActiveFilters(state: LeadUrlState, defaultStatus = ""): number {
   let n = 0;
   if (state.q) n += 1;
-  if (state.status) n += 1;
+  if (state.status && state.status !== defaultStatus) n += 1;
   if (state.website) n += 1;
   if (state.assignee) n += 1;
   if (state.category) n += 1;

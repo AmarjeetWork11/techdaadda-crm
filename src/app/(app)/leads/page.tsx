@@ -52,11 +52,17 @@ function LeadsFallback() {
 }
 
 async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchParams> }) {
-  const parsed = parseLeadSearchParams(await searchParams);
+  const raw = await searchParams;
+  const parsed = parseLeadSearchParams(raw);
   const { leadId, ...state } = parsed;
   const { user, membership } = await requireMembership();
   const workspaceId = membership.workspace_id;
   const isAdmin = membership.role === "ADMIN";
+  const rawStatus = Array.isArray(raw.status) ? raw.status[0] : raw.status;
+  // Sales My Leads opens on Not called unless they pick All or another status.
+  if (!isAdmin && !rawStatus?.trim() && !state.status) {
+    state.status = "Not called";
+  }
   // Sales only work their own book — force assignee filter server-side.
   const salesState = isAdmin ? state : { ...state, assignee: user.id };
 
@@ -69,7 +75,7 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
 
   const lastPage = Math.max(1, Math.ceil(result.total / state.pageSize));
   const memberNames = Object.fromEntries(members.map((m) => [m.user_id, m.display_name]));
-  const activeFilters = countActiveFilters(state);
+  const activeFilters = countActiveFilters(state, isAdmin ? "" : "Not called");
 
   let initialDetail = null;
   if (leadId) {

@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_PAGE_SIZE, DELETED_LEAD_RETENTION_DAYS } from "@/lib/leads/constants";
-import { prioritySortKey } from "@/lib/leads/status";
+import { prioritySortKey, salesListStatusRank } from "@/lib/leads/status";
 import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
 import { istDayRange, todayIST } from "@/lib/utils/dates";
 import type {
@@ -112,10 +112,41 @@ export async function listLeads(workspaceId: string, filters: LeadFilters = {}) 
       query = query.order("updated_at", { ascending: false });
   }
 
-  const { data, error, count } = await query.range(from, to);
+  // All-status lists: pull a window, rank Not called first and quote/lost last, then paginate.
+  const rankAllStatuses = !filters.callStatus;
+  const { data, error, count } = rankAllStatuses
+    ? await query.limit(5000)
+    : await query.range(from, to);
   if (error) throw new Error(error.message);
 
   let leads = (data ?? []) as Lead[];
+  if (rankAllStatuses) {
+    leads = [...leads].sort((a, b) => {
+      const ra = salesListStatusRank(a.call_status);
+      const rb = salesListStatusRank(b.call_status);
+      if (ra !== rb) return ra - rb;
+      if (filters.sort === "priority") {
+        const ka = prioritySortKey(a.call_status, a.next_followup_at);
+        const kb = prioritySortKey(b.call_status, b.next_followup_at);
+        if (ka !== kb) return ka - kb;
+      }
+      if (filters.sort === "followup") {
+        const fa = a.next_followup_at ?? "9999-99-99";
+        const fb = b.next_followup_at ?? "9999-99-99";
+        if (fa !== fb) return fa.localeCompare(fb);
+      }
+      if (filters.sort === "price") {
+        return (b.starting_price_inr ?? -1) - (a.starting_price_inr ?? -1);
+      }
+      if (filters.sort === "business") {
+        return a.business_name.localeCompare(b.business_name);
+      }
+      return b.updated_at.localeCompare(a.updated_at);
+    });
+    const total = leads.length;
+    return { leads: leads.slice(from, to + 1), total, page, pageSize };
+  }
+
   if (filters.sort === "priority") {
     leads = [...leads].sort((a, b) => {
       const ka = prioritySortKey(a.call_status, a.next_followup_at);
