@@ -17,7 +17,17 @@ export default function ResearchPage() {
     <>
       <PageHeader
         title="Research and qualification"
-        description="Maintenance leads without a verified decision-maker route. They stay off the daily qualified list of 10."
+        description="Maintenance leads without a verified decision-maker route. After verification they can enter Maintenance today."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link href="/maintenance-today">Maintenance today</Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link href="/maintenance-leads">All maintenance leads</Link>
+            </Button>
+          </div>
+        }
       />
       <Suspense fallback={<TableSkeleton />}>
         <ResearchContent />
@@ -41,7 +51,7 @@ async function ResearchContent() {
         description="Leads appear here until a decision-maker route is verified."
         action={
           <Button asChild variant="outline">
-            <Link href="/today">Back to Today</Link>
+            <Link href="/maintenance-today">Open maintenance today</Link>
           </Button>
         }
       />
@@ -58,7 +68,7 @@ async function ResearchContent() {
             </p>
           </div>
           <Button asChild size="sm" variant="outline">
-            <Link href={`/leads?lead=${lead.id}`}>Open lead</Link>
+            <Link href={`/maintenance-leads?lead=${lead.id}`}>Open lead</Link>
           </Button>
         </li>
       ))}

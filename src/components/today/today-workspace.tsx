@@ -41,6 +41,7 @@ import {
 } from "@/lib/leads/call-outcomes";
 import { LOST_REASONS, outcomeRequiresLostReason, type LostReason } from "@/lib/leads/lost-reasons";
 import { playbookForCategory } from "@/lib/leads/playbooks";
+import { queueFollowupsPath, queueLeadsPath, type QueueBook } from "@/lib/leads/queue-book";
 import { tierLabel } from "@/lib/leads/scoring";
 import type {
   TodayHotLead,
@@ -75,6 +76,8 @@ export function TodayWorkspace({
   researchQueue = [],
   whatsappTemplate,
   callerName,
+  book = "website",
+  bookColumnMissing = false,
 }: {
   initialCards: TodayQueueCard[];
   stats: TodayWorkStats;
@@ -86,8 +89,12 @@ export function TodayWorkspace({
   researchQueue?: Lead[];
   whatsappTemplate: string;
   callerName: string;
+  book?: QueueBook;
+  bookColumnMissing?: boolean;
 }) {
   const router = useRouter();
+  const leadsPath = queueLeadsPath(book);
+  const followupsPath = queueFollowupsPath(book);
   const [pending, startTransition] = useTransition();
   const [filter, setFilter] = useState<"all" | "pending" | "done">("pending");
   const [cardsState, setCardsState] = useState(initialCards);
@@ -172,11 +179,11 @@ export function TodayWorkspace({
       setFilter("pending");
       return;
     }
-    toast.message(`${lead.business_name} — open from My Leads if not in today's queue`, {
+    toast.message(`${lead.business_name} — open from the lead book if not in today's queue`, {
       action: {
-        label: "My Leads",
+        label: book === "maintenance" ? "Maintenance leads" : "My Leads",
         onClick: () => {
-          router.push(`/leads?leadId=${lead.id}`);
+          router.push(`${leadsPath}?lead=${lead.id}`);
         },
       },
     });
@@ -184,7 +191,7 @@ export function TodayWorkspace({
 
   function generate(topUp = false) {
     startTransition(async () => {
-      const res = await ensureTodayQueueAction(topUp ? { topUp: true } : undefined);
+      const res = await ensureTodayQueueAction({ book, ...(topUp ? { topUp: true } : {}) });
       if (!res.ok) {
         toast.error(res.error);
         return;
@@ -219,6 +226,16 @@ export function TodayWorkspace({
         <Stat label="Quotes req." value={stats.quotes} />
       </div>
 
+      <div className="flex flex-wrap gap-2 text-sm">
+        <Link href={followupsPath} className="font-semibold text-accent-strong hover:underline">
+          {book === "maintenance" ? "Maintenance follow-ups" : "Follow-ups"}
+        </Link>
+        <span className="text-muted-foreground">·</span>
+        <Link href={leadsPath} className="font-semibold text-accent-strong hover:underline">
+          {book === "maintenance" ? "Maintenance leads" : "My Leads"}
+        </Link>
+      </div>
+
       {researchQueue.length > 0 ? (
         <Card className="space-y-2 border-slate-200 p-3">
           <div className="text-sm font-semibold text-navy-900">
@@ -226,13 +243,13 @@ export function TodayWorkspace({
           </div>
           <p className="text-xs text-muted-foreground">
             These maintenance leads do not yet have a verified decision-maker route, so they stay off the daily
-            qualified list of 10. Record an outcome or skip reason after you qualify a route.
+            qualified list of 10. Verify the route, then they can enter Maintenance today.
           </p>
           <ul className="flex flex-wrap gap-2">
             {researchQueue.slice(0, 20).map((lead) => (
               <li key={lead.id}>
                 <Link
-                  href={`/leads?lead=${lead.id}`}
+                  href={`${leadsPath}?lead=${lead.id}`}
                   className="inline-block rounded-md border border-border bg-white px-2.5 py-1.5 text-xs"
                 >
                   <span className="font-semibold text-navy-900">{lead.business_name}</span>
@@ -325,6 +342,9 @@ export function TodayWorkspace({
             <li>supabase/migrations/20260318000007_sales_queue_scoring.sql</li>
             <li>supabase/migrations/20260318000008_sales_import_and_carry.sql</li>
             <li>supabase/migrations/20260318000009_lost_reason_and_speed.sql</li>
+            {bookColumnMissing || book === "maintenance" ? (
+              <li>supabase/migrations/20260318000011_queue_book.sql</li>
+            ) : null}
           </ul>
         </Card>
       ) : !hasQueue ? (
@@ -334,8 +354,9 @@ export function TodayWorkspace({
               {pending ? "Building today's calling queue…" : "Generate today's calling queue"}
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
-              Unfinished leads from prior days carry forward first, then fresh priority leads fill your target.
-              Logging an outcome updates the list instantly — no manual refresh needed.
+              {book === "maintenance"
+                ? "Only verified decision-makers enter this list of 10. Unverified businesses stay in the research queue. Skip requires a reason and explanation."
+                : "Unfinished leads from prior days carry forward first, then fresh priority leads fill your target. Logging an outcome updates the list instantly — no manual refresh needed."}
             </p>
           </div>
           <Button variant="accent" disabled={pending} onClick={() => generate(false)}>
@@ -354,6 +375,13 @@ export function TodayWorkspace({
           </Button>
         </div>
       )}
+
+      {hasQueue && cardsState.length === 0 && book === "maintenance" ? (
+        <Card className="p-4 text-sm text-muted-foreground">
+          No verified maintenance opportunities are ready for today. Verify a decision-maker in the research
+          queue, then top up this list. Maximum 10 qualified opportunities.
+        </Card>
+      ) : null}
 
       {hasQueue ? (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
@@ -404,7 +432,7 @@ export function TodayWorkspace({
               <Card className="p-6 text-sm text-muted-foreground">Select a lead from the queue.</Card>
             )}
 
-            <DailyReportPanel report={report} stats={stats} pending={pending} />
+            {book === "website" ? <DailyReportPanel report={report} stats={stats} pending={pending} /> : null}
           </div>
         </div>
       ) : null}

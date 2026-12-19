@@ -2,6 +2,7 @@ import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_PAGE_SIZE, DELETED_LEAD_RETENTION_DAYS } from "@/lib/leads/constants";
 import { prioritySortKey, salesListStatusRank } from "@/lib/leads/status";
+import { MAINTENANCE_BOOK_CATEGORY, isMaintenanceBookLead } from "@/lib/leads/pipelines";
 import { isQualifiedDailyLead } from "@/lib/leads/today-priority";
 import { istDayRange, todayIST } from "@/lib/utils/dates";
 import type {
@@ -33,6 +34,20 @@ export interface LeadFilters {
   page?: number;
   pageSize?: number;
   sort?: "updated" | "followup" | "priority" | "price" | "business";
+  book?: "website" | "maintenance" | "all";
+}
+
+function applyLeadBookFilter<
+  T extends {
+    eq: (column: string, value: string) => T;
+    filter: (column: string, operator: string, value: string) => T;
+  },
+>(query: T, book: LeadFilters["book"]): T {
+  const resolved = book ?? "website";
+  if (resolved === "all") return query;
+  if (resolved === "maintenance") return query.eq("category", MAINTENANCE_BOOK_CATEGORY);
+  // isdistinct keeps website leads whose category is null.
+  return query.filter("category", "isdistinct", MAINTENANCE_BOOK_CATEGORY);
 }
 
 export async function listLeads(workspaceId: string, filters: LeadFilters = {}) {
@@ -73,6 +88,7 @@ export async function listLeads(workspaceId: string, filters: LeadFilters = {}) 
   if (filters.minPrice != null) query = query.gte("starting_price_inr", filters.minPrice);
   if (filters.maxPrice != null) query = query.lte("starting_price_inr", filters.maxPrice);
   if (duplicateIds) query = query.in("id", duplicateIds.slice(0, 500));
+  query = applyLeadBookFilter(query, filters.book ?? "website");
 
   const today = todayIST();
   if (filters.due === "overdue") query = query.lt("next_followup_at", today);
@@ -283,13 +299,17 @@ export async function getPriorityLeads(
   return leads.slice(0, limit);
 }
 
-export async function getFollowUpGroups(workspaceId: string, assignedTo?: string) {
+export async function getFollowUpGroups(
+  workspaceId: string,
+  assignedTo?: string,
+  book: "website" | "maintenance" = "website",
+) {
   const supabase = await createClient();
   const today = todayIST();
   let query = supabase
     .from("leads")
     .select(
-      "id, business_name, city_state, public_phone, call_status, next_followup_at, assigned_to, source_caller, updated_at, version",
+      "id, business_name, city_state, public_phone, call_status, next_followup_at, assigned_to, source_caller, updated_at, version, category, pipeline_family, qualification_status",
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
@@ -299,10 +319,30 @@ export async function getFollowUpGroups(workspaceId: string, assignedTo?: string
     .order("next_followup_at", { ascending: true })
     .limit(500);
   if (assignedTo) query = query.eq("assigned_to", assignedTo);
-  const { data, error } = await query;
+  let { data, error } = await query;
+  if (error && /pipeline_family|qualification_status/i.test(error.message)) {
+    let fallback = supabase
+      .from("leads")
+      .select(
+        "id, business_name, city_state, public_phone, call_status, next_followup_at, assigned_to, source_caller, updated_at, version, category",
+      )
+      .eq("workspace_id", workspaceId)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .not("call_status", "in", '("Lost","Do not contact","Invalid number","Won")')
+      .not("next_followup_at", "is", null)
+      .order("next_followup_at", { ascending: true })
+      .limit(500);
+    if (assignedTo) fallback = fallback.eq("assigned_to", assignedTo);
+    const retry = await fallback;
+    data = retry.data as typeof data;
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
 
-  const leads = (data ?? []) as Lead[];
+  const leads = ((data ?? []) as Lead[]).filter((l) =>
+    book === "maintenance" ? isMaintenanceBookLead(l) : !isMaintenanceBookLead(l),
+  );
   return {
     overdue: leads.filter((l) => l.next_followup_at && l.next_followup_at < today),
     today: leads.filter((l) => l.next_followup_at === today),
@@ -434,21 +474,42 @@ export async function getLeadQuotesAndPayments(workspaceId: string, leadId: stri
 }
 
 /** Distinct, non-empty lead categories in the workspace (for filter dropdowns). */
-export const listCategories = cache(async (workspaceId: string): Promise<string[]> => {
+export const listCategories = cache(async (workspaceId: string, book: LeadFilters["book"] = "website"): Promise<string[]> => {
   const supabase = await createClient();
-  const { data, error } = await supabase
+  const primary = await supabase
     .from("leads")
-    .select("category")
+    .select("category, pipeline_family")
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
     .not("category", "is", null)
     .limit(5000);
-  if (error) throw new Error(error.message);
+  let rows: Array<{ category: string | null; pipeline_family?: string | null }> = primary.data ?? [];
+  if (primary.error && /pipeline_family/i.test(primary.error.message)) {
+    const fallback = await supabase
+      .from("leads")
+      .select("category")
+      .eq("workspace_id", workspaceId)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .not("category", "is", null)
+      .limit(5000);
+    if (fallback.error) throw new Error(fallback.error.message);
+    rows = fallback.data ?? [];
+  } else if (primary.error) {
+    throw new Error(primary.error.message);
+  }
   const set = new Set<string>();
-  for (const row of data ?? []) {
+  for (const row of rows) {
     const c = (row.category as string | null)?.trim();
-    if (c) set.add(c);
+    if (!c) continue;
+    const maintenance = isMaintenanceBookLead({
+      category: c,
+      pipeline_family: "pipeline_family" in row ? (row.pipeline_family as string | null) : null,
+    });
+    if (book === "maintenance" && !maintenance) continue;
+    if ((book ?? "website") === "website" && maintenance) continue;
+    set.add(c);
   }
   return [...set].sort((a, b) => a.localeCompare(b));
 });

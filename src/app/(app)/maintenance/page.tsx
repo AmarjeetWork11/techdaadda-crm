@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Suspense } from "react";
 import { PackageForm } from "@/components/maintenance/package-form";
 import { EmptyState } from "@/components/common/empty-state";
@@ -11,6 +12,7 @@ import { requireMembership } from "@/lib/auth/session";
 import { listMaintenanceContracts, listMaintenancePackages } from "@/lib/leads/opportunity-queries";
 import { formatINR } from "@/lib/utils/currency";
 import { formatDateIST, todayIST } from "@/lib/utils/dates";
+import { Button } from "@/components/ui/button";
 import { Wrench } from "lucide-react";
 
 export const metadata: Metadata = { title: "Maintenance" };
@@ -22,6 +24,11 @@ export default function MaintenancePage() {
       <PageHeader
         title="Maintenance contracts"
         description="Packages, recurring revenue, hours and renewal alerts. Hosting and major features stay separate."
+        actions={
+          <Button asChild variant="outline">
+            <Link href="/maintenance-leads">Open maintenance leads</Link>
+          </Button>
+        }
       />
       <Suspense fallback={<PageSkeleton />}>
         <MaintenanceContent />

@@ -19,7 +19,7 @@ export default function PriorityPage() {
     <>
       <PageHeader
         title="Priority leads"
-        description="Qualified daily opportunities: due follow-ups, interested clients and quote requests. Unverified maintenance decision-makers stay in the research queue."
+        description="Website-book opportunities: due follow-ups, interested clients and quote requests. Maintenance leads stay on Maintenance leads and the research queue."
         actions={
           <Button asChild variant="outline">
             <Link href="/leads">All leads</Link>

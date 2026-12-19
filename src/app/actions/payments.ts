@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assertCanEditLead, requireMembership } from "@/lib/auth/session";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead, Payment } from "@/types/database";
 
@@ -70,7 +71,7 @@ export async function recordPayment(input: z.infer<typeof paymentSchema>) {
 
   revalidatePath("/payments");
   revalidatePath("/overview");
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   return { ok: true as const, data: data as Payment };
 }
 

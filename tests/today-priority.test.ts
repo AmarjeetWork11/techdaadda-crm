@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isQualifiedDailyLead,
+  isQualifiedMaintenanceDailyLead,
   needsResearchQueue,
   stillNeedsTodayCall,
 } from "@/lib/leads/today-priority";
@@ -52,6 +53,28 @@ describe("today priority by status", () => {
     };
     expect(needsResearchQueue(lead)).toBe(true);
     expect(isQualifiedDailyLead(lead)).toBe(false);
+  });
+
+  it("keeps verified maintenance leads off the classic website daily list", () => {
+    const lead = {
+      call_status: "Not called",
+      category: "Existing Business - Maintenance & Automation",
+      pipeline_family: "Managed Technology Services",
+      direct_contact_verified: true,
+    };
+    expect(needsResearchQueue(lead)).toBe(false);
+    expect(isQualifiedDailyLead(lead)).toBe(false);
+    expect(isQualifiedMaintenanceDailyLead(lead)).toBe(true);
+  });
+
+  it("keeps unverified maintenance leads off the maintenance daily queue", () => {
+    const lead = {
+      call_status: "Not called",
+      category: "Existing Business - Maintenance & Automation",
+      pipeline_family: "Managed Technology Services",
+      direct_contact_verified: false,
+    };
+    expect(isQualifiedMaintenanceDailyLead(lead)).toBe(false);
   });
 
   it("keeps classic website leads on the qualified list without a verified owner", () => {

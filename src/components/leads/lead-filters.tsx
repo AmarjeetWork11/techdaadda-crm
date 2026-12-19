@@ -18,6 +18,7 @@ import {
   SORT_LABELS,
   buildLeadsHref,
   countActiveFilters,
+  leadsBookPath,
   type LeadUrlState,
 } from "@/lib/leads/search-params";
 import { CALL_STATUSES, WEBSITE_STATUSES } from "@/lib/leads/status";
@@ -82,7 +83,7 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
     }, 280);
   }
 
-  const defaultStatus = isAdmin ? "" : "Not called";
+  const defaultStatus = isAdmin || state.book === "maintenance" ? "" : "Not called";
   const activeCount = countActiveFilters(state, defaultStatus);
   const allStatusValue = isAdmin ? "" : "all";
   const pick = (key: keyof LeadUrlState) => (value: string) =>
@@ -124,7 +125,7 @@ export function LeadFilters({ state, members, categories, states, isAdmin }: Lea
                 setCity("");
                 setMinPrice("");
                 setMaxPrice("");
-                startTransition(() => router.replace("/leads", { scroll: false }));
+                startTransition(() => router.replace(leadsBookPath(state.book), { scroll: false }));
               }}
             >
               <X /> Clear ({activeCount})

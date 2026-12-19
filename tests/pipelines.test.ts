@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyImportedContact,
+  isMaintenanceBookLead,
+  leadOpenHref,
   mapProposedServiceToPipeline,
   normalizeWebsiteDomain,
   notesContainSecrets,
@@ -33,6 +35,22 @@ describe("pipeline helpers", () => {
         directVerified: false,
       }),
     ).toBe("Unverified");
+  });
+
+  it("keeps the maintenance book separate from website leads", () => {
+    expect(
+      isMaintenanceBookLead({
+        category: "Existing Business - Maintenance & Automation",
+        pipeline_family: "Managed Technology Services",
+      }),
+    ).toBe(true);
+    expect(isMaintenanceBookLead({ category: "Coaching" })).toBe(false);
+    expect(
+      leadOpenHref({
+        id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        category: "Existing Business - Maintenance & Automation",
+      }),
+    ).toBe("/maintenance-leads?lead=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
   });
 
   it("flags credential-like notes", () => {

@@ -18,7 +18,9 @@ import { buildDailyQueue } from "@/lib/leads/queue";
 import { calculateLeadScore, tierFromScore } from "@/lib/leads/scoring";
 import { QUALIFIED_DAILY_MAX, SECRET_NOTES_ERROR, notesContainSecrets } from "@/lib/leads/pipelines";
 import { CALL_STATUSES } from "@/lib/leads/status";
-import { isQualifiedDailyLead } from "@/lib/leads/today-priority";
+import { isQualifiedLeadForBook } from "@/lib/leads/today-priority";
+import { missingQueueBookColumn, type QueueBook } from "@/lib/leads/queue-book";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { dropLeadFromTodayQueue, syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysIST, todayIST } from "@/lib/utils/dates";
@@ -28,10 +30,12 @@ export type ActionResult<T = unknown> = { ok: true; data: T } | { ok: false; err
 
 function revalidateSales(heavy = false) {
   revalidatePath("/today");
+  revalidatePath("/maintenance-today");
   if (!heavy) return;
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   revalidatePath("/follow-ups");
+  revalidatePath("/maintenance-follow-ups");
   revalidatePath("/priority");
   revalidatePath("/team");
   revalidatePath("/reports");
@@ -79,12 +83,13 @@ async function loadCarryForwardItems(
   userId: string,
   day: string,
   limit: number,
+  book: QueueBook,
 ): Promise<CarryItem[]> {
   if (limit <= 0) return [];
   const supabase = await createClient();
   const fromDay = addDaysIST(day, -7);
 
-  const { data: prevQueues } = await supabase
+  let prevQuery = supabase
     .from("daily_call_queues")
     .select("id, queue_date")
     .eq("workspace_id", workspaceId)
@@ -92,11 +97,27 @@ async function loadCarryForwardItems(
     .lt("queue_date", day)
     .gte("queue_date", fromDay)
     .order("queue_date", { ascending: false });
+  if (book === "maintenance") prevQuery = prevQuery.eq("book", "maintenance");
+  else prevQuery = prevQuery.eq("book", "website");
+  const { data: prevQueues, error: prevErr } = await prevQuery;
+  const queues =
+    prevErr && missingQueueBookColumn(prevErr.message) && book === "website"
+      ? (
+          await supabase
+            .from("daily_call_queues")
+            .select("id, queue_date")
+            .eq("workspace_id", workspaceId)
+            .eq("user_id", userId)
+            .lt("queue_date", day)
+            .gte("queue_date", fromDay)
+            .order("queue_date", { ascending: false })
+        ).data
+      : prevQueues;
 
-  if (!prevQueues?.length) return [];
+  if (!queues?.length) return [];
 
-  const queueIds = prevQueues.map((q) => q.id);
-  const dateByQueue = new Map(prevQueues.map((q) => [q.id, q.queue_date as string]));
+  const queueIds = queues.map((q) => q.id);
+  const dateByQueue = new Map(queues.map((q) => [q.id, q.queue_date as string]));
 
   const { data: pending } = await supabase
     .from("daily_queue_items")
@@ -139,7 +160,7 @@ async function loadCarryForwardItems(
   for (const row of pendingRows) {
     if (seen.has(row.lead_id)) continue;
     const lead = leadById.get(row.lead_id);
-    if (!lead || !isQualifiedDailyLead(lead)) continue;
+    if (!lead || !isQualifiedLeadForBook(lead, book)) continue;
     seen.add(row.lead_id);
     carried.push({
       id: row.id,
@@ -183,25 +204,28 @@ async function fillQueueWithRanked(
   slots: number,
   excludeLeadIds: Set<string>,
   startPosition: number,
+  book: QueueBook,
+  includeWorkspaceBook = false,
 ): Promise<number> {
   if (slots <= 0) return 0;
   const supabase = await createClient();
 
   const leadSelect =
     "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, qualification_status";
-  const leadsRes = await supabase
+  let leadsQuery = supabase
     .from("leads")
     .select(leadSelect)
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
-    .or(`assigned_to.eq.${userId},assigned_to.is.null`)
     .limit(2500);
+  if (!includeWorkspaceBook) leadsQuery = leadsQuery.or(`assigned_to.eq.${userId},assigned_to.is.null`);
+  const leadsRes = await leadsQuery;
 
   let leads = (leadsRes.data ?? []) as Lead[];
   let leadsError = leadsRes.error;
   if (leadsError && /opted_out|direct_contact_verified|pipeline_family|qualification_status/i.test(leadsError.message)) {
-    const fallback = await supabase
+    let fallback = supabase
       .from("leads")
       .select(
         "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to",
@@ -209,15 +233,16 @@ async function fillQueueWithRanked(
       .eq("workspace_id", workspaceId)
       .is("archived_at", null)
       .is("deleted_at", null)
-      .or(`assigned_to.eq.${userId},assigned_to.is.null`)
       .limit(2500);
-    leads = (fallback.data ?? []) as Lead[];
-    leadsError = fallback.error;
+    if (!includeWorkspaceBook) fallback = fallback.or(`assigned_to.eq.${userId},assigned_to.is.null`);
+    const retry = await fallback;
+    leads = (retry.data ?? []) as Lead[];
+    leadsError = retry.error;
   }
 
   if (leadsError) throw new Error(friendlySchemaError(leadsError.message));
 
-  const qualified = leads.filter((lead) => isQualifiedDailyLead(lead));
+  const qualified = leads.filter((lead) => isQualifiedLeadForBook(lead, book));
   const ranked = buildDailyQueue(qualified, {
     userId,
     target: slots,
@@ -268,19 +293,42 @@ export async function ensureTodayQueueAction(opts?: {
   topUp?: boolean;
   /** Skip cache revalidation (e.g. when called during RSC page load). */
   silent?: boolean;
+  book?: QueueBook;
 }): Promise<ActionResult<{ queueId: string; generated: boolean; count: number; carried: number }>> {
   const { user, membership } = await requireMembership();
   const supabase = await createClient();
   const day = todayIST();
   const workspaceId = membership.workspace_id;
+  const book: QueueBook = opts?.book === "maintenance" ? "maintenance" : "website";
 
-  const { data: existing, error: existingErr } = await supabase
+  const existingQuery = supabase
     .from("daily_call_queues")
     .select("id, target_count")
     .eq("workspace_id", workspaceId)
     .eq("user_id", user.id)
     .eq("queue_date", day)
+    .eq("book", book)
     .maybeSingle();
+  let { data: existing, error: existingErr } = await existingQuery;
+
+  if (existingErr && missingQueueBookColumn(existingErr.message)) {
+    if (book === "maintenance") {
+      return {
+        ok: false,
+        error:
+          "Database upgrade required. In Supabase → SQL Editor, run supabase/migrations/20260318000011_queue_book.sql, then try again.",
+      };
+    }
+    const fallback = await supabase
+      .from("daily_call_queues")
+      .select("id, target_count")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", user.id)
+      .eq("queue_date", day)
+      .maybeSingle();
+    existing = fallback.data;
+    existingErr = fallback.error;
+  }
 
   if (existingErr) return { ok: false, error: friendlySchemaError(existingErr.message) };
 
@@ -290,17 +338,43 @@ export async function ensureTodayQueueAction(opts?: {
   let carriedCount = 0;
 
   if (!queueId) {
-    const { data: queue, error: qErr } = await supabase
+    const insertPayload: Record<string, unknown> = {
+      workspace_id: workspaceId,
+      user_id: user.id,
+      queue_date: day,
+      target_count: target,
+      book,
+    };
+    let { data: queue, error: qErr } = await supabase
       .from("daily_call_queues")
-      .insert({
-        workspace_id: workspaceId,
-        user_id: user.id,
-        queue_date: day,
-        target_count: target,
-      })
+      .insert(insertPayload)
       .select("id")
       .single();
-    if (qErr) return { ok: false, error: friendlySchemaError(qErr.message) };
+    if (qErr && missingQueueBookColumn(qErr.message) && book === "website") {
+      const retry = await supabase
+        .from("daily_call_queues")
+        .insert({
+          workspace_id: workspaceId,
+          user_id: user.id,
+          queue_date: day,
+          target_count: target,
+        })
+        .select("id")
+        .single();
+      queue = retry.data;
+      qErr = retry.error;
+    }
+    if (qErr) {
+      if (missingQueueBookColumn(qErr.message) && book === "maintenance") {
+        return {
+          ok: false,
+          error:
+            "Database upgrade required. In Supabase → SQL Editor, run supabase/migrations/20260318000011_queue_book.sql, then try again.",
+        };
+      }
+      return { ok: false, error: friendlySchemaError(qErr.message) };
+    }
+    if (!queue?.id) return { ok: false, error: "Could not create today's queue" };
     queueId = queue.id;
     generated = true;
   } else if (!opts?.topUp) {
@@ -327,11 +401,23 @@ export async function ensureTodayQueueAction(opts?: {
   let nextPos = maxPos + 1;
 
   // Teammates' queues today — avoid double-assigning the same lead today
-  const { data: todayQueues } = await supabase
+  const todayQueueQuery = supabase
     .from("daily_call_queues")
     .select("id")
     .eq("workspace_id", workspaceId)
-    .eq("queue_date", day);
+    .eq("queue_date", day)
+    .eq("book", book);
+  const todayQueueRes = await todayQueueQuery;
+  const todayQueues =
+    todayQueueRes.error && missingQueueBookColumn(todayQueueRes.error.message) && book === "website"
+      ? (
+          await supabase
+            .from("daily_call_queues")
+            .select("id")
+            .eq("workspace_id", workspaceId)
+            .eq("queue_date", day)
+        ).data
+      : todayQueueRes.data;
   const todayQueueIds = (todayQueues ?? []).map((q) => q.id);
   const exclude = new Set(existingLeadIds);
   if (todayQueueIds.length > 0) {
@@ -345,7 +431,7 @@ export async function ensureTodayQueueAction(opts?: {
 
   try {
     if (slotsLeft > 0) {
-      const carry = await loadCarryForwardItems(workspaceId, user.id, day, slotsLeft);
+      const carry = await loadCarryForwardItems(workspaceId, user.id, day, slotsLeft, book);
       const freshCarry = carry.filter((c) => !exclude.has(c.lead_id));
       if (freshCarry.length > 0) {
         const rows = freshCarry.map((c, idx) => ({
@@ -383,6 +469,7 @@ export async function ensureTodayQueueAction(opts?: {
         slotsLeft,
         exclude,
         nextPos,
+        book,
       );
       if (filled > 0) generated = true;
     }
@@ -711,7 +798,7 @@ export async function moveWarmPipelineStatusAction(input: {
 
   revalidatePath("/pipeline");
   revalidatePath("/today");
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   return { ok: true, data: { id: lead.id } };
 }
 
@@ -852,22 +939,28 @@ export async function submitDailyReportAction(
   const supabase = await createClient();
   const day = todayIST();
 
-  const { data: queue } = await supabase
+  const { data: queues } = await supabase
     .from("daily_call_queues")
     .select("id, target_count")
     .eq("workspace_id", membership.workspace_id)
     .eq("user_id", user.id)
-    .eq("queue_date", day)
-    .maybeSingle();
+    .eq("queue_date", day);
 
-  if (!queue) return { ok: false, error: "Generate today's queue before submitting a report" };
+  if (!queues?.length) return { ok: false, error: "Generate today's queue before submitting a report" };
 
   const { data: items } = await supabase
     .from("daily_queue_items")
     .select("id, status, lead_id")
-    .eq("queue_id", queue.id);
+    .in(
+      "queue_id",
+      queues.map((q) => q.id),
+    );
 
   const list = items ?? [];
+  const queue = {
+    id: queues[0].id,
+    target_count: queues.reduce((sum, q) => sum + Number(q.target_count ?? 0), 0),
+  };
   const called = list.filter((i) => i.status === "called").length;
   const skipped = list.filter((i) => i.status === "skipped").length;
   const pending = list.filter((i) => i.status === "pending").length;
@@ -988,6 +1081,6 @@ export async function recalculateLeadScoreAction(leadId: string): Promise<Action
     .select("*")
     .single();
   if (uErr) return { ok: false, error: uErr.message };
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   return { ok: true, data: data as Lead };
 }

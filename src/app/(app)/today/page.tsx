@@ -18,7 +18,7 @@ export default function TodayPage() {
     <>
       <PageHeader
         title="Today's Work"
-        description={`${formatDateIST(todayIST())} (IST) · Priority queue, hot follow-ups, WhatsApp and fast outcomes.`}
+        description={`${formatDateIST(todayIST())} (IST) · Website-book priority queue, hot follow-ups, WhatsApp and fast outcomes.`}
       />
       <Suspense fallback={<PageSkeleton />}>
         <TodayContent />

@@ -1,3 +1,4 @@
+import { isMaintenanceBookLead } from "@/lib/leads/pipelines";
 import { CLOSED_STATUSES, type CallStatus } from "@/lib/leads/status";
 import { todayIST } from "@/lib/utils/dates";
 
@@ -61,8 +62,7 @@ export function stillNeedsTodayCall(
 
 /** Maintenance / automation work needs a verified decision-maker before the qualified daily list. */
 export function requiresVerifiedDecisionMaker(lead: TodayPriorityLead): boolean {
-  const blob = `${lead.pipeline_family ?? ""} ${lead.category ?? ""} ${lead.qualification_status ?? ""}`.toLowerCase();
-  return /maintenance|automation|managed technology|existing software|erp|billing/.test(blob);
+  return isMaintenanceBookLead(lead);
 }
 
 export function needsResearchQueue(lead: TodayPriorityLead): boolean {
@@ -72,7 +72,24 @@ export function needsResearchQueue(lead: TodayPriorityLead): boolean {
 }
 
 export function isQualifiedDailyLead(lead: TodayPriorityLead): boolean {
-  return stillNeedsTodayCall(lead) && !needsResearchQueue(lead);
+  // Classic Today's Work stays on the website book. Maintenance leads are handled separately.
+  return stillNeedsTodayCall(lead) && !isMaintenanceBookLead(lead);
+}
+
+/** Maintenance daily queue: verified decision-maker only, same call-status rules as website work. */
+export function isQualifiedMaintenanceDailyLead(lead: TodayPriorityLead): boolean {
+  return (
+    stillNeedsTodayCall(lead) &&
+    isMaintenanceBookLead(lead) &&
+    lead.direct_contact_verified === true
+  );
+}
+
+export function isQualifiedLeadForBook(
+  lead: TodayPriorityLead,
+  book: "website" | "maintenance",
+): boolean {
+  return book === "maintenance" ? isQualifiedMaintenanceDailyLead(lead) : isQualifiedDailyLead(lead);
 }
 
 export function isHandledLeadStatus(status: string | null | undefined): boolean {

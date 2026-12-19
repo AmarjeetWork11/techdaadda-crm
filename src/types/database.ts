@@ -247,6 +247,7 @@ export interface DailyCallQueue {
   queue_date: string;
   target_count: number;
   generated_at: string;
+  book?: "website" | "maintenance";
 }
 
 export interface DailyQueueItem {

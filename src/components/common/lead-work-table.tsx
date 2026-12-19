@@ -18,10 +18,12 @@ export function LeadWorkTable({
   leads,
   showPrice = false,
   missingFollowupText = "—",
+  openPath = "/leads",
 }: {
   leads: WorkLead[];
   showPrice?: boolean;
   missingFollowupText?: string;
+  openPath?: string;
 }) {
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -30,7 +32,7 @@ export function LeadWorkTable({
           const tel = telHref(l.public_phone);
           return (
             <li key={l.id} className="p-3">
-              <Link href={`/leads?lead=${l.id}`} className="block">
+              <Link href={`${openPath}?lead=${l.id}`} className="block">
                 <p className="font-semibold text-navy-900">{l.business_name}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {[l.city_state, l.location].filter(Boolean).join(" · ") || "No location"}
@@ -83,7 +85,7 @@ export function LeadWorkTable({
                 <TableRow key={l.id}>
                   <TableCell className="max-w-[16rem] font-semibold">
                     <Link
-                      href={`/leads?lead=${l.id}`}
+                      href={`${openPath}?lead=${l.id}`}
                       className="block truncate text-navy-900 hover:text-accent-strong hover:underline"
                     >
                       {l.business_name}

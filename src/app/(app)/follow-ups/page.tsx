@@ -18,7 +18,7 @@ export default function FollowUpsPage() {
     <>
       <PageHeader
         title="Follow-ups"
-        description="Leads with a scheduled follow-up date. Leads without a date are shown on the leads page."
+        description="Website-book leads with a scheduled follow-up date. Maintenance follow-ups stay on Maintenance leads."
         actions={
           <Button asChild variant="outline">
             <Link href="/leads?due=none">Leads without a date</Link>

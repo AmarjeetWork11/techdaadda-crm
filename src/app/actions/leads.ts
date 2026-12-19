@@ -5,6 +5,7 @@ import { z } from "zod";
 import { assertCanEditLead, requireAdmin, requireMembership } from "@/lib/auth/session";
 import { SECRET_NOTES_ERROR, notesContainSecrets } from "@/lib/leads/pipelines";
 import { CALL_STATUSES, WEBSITE_STATUSES } from "@/lib/leads/status";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { dropLeadFromTodayQueue } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead } from "@/types/database";
@@ -83,7 +84,7 @@ export async function createLead(input: z.infer<typeof createLeadSchema>): Promi
     .single();
 
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   return { ok: true, data: data as Lead };
 }
@@ -141,7 +142,7 @@ export async function updateLead(input: z.infer<typeof updateLeadSchema>): Promi
     await dropLeadFromTodayQueue(membership.workspace_id, id);
   }
 
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   revalidatePath("/priority");
   revalidatePath("/follow-ups");
@@ -163,7 +164,7 @@ export async function assignLead(leadId: string, assignedTo: string | null): Pro
     .single();
 
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   return { ok: true, data: data as Lead };
 }
 
@@ -183,7 +184,7 @@ export async function archiveLead(leadId: string, archive: boolean): Promise<Act
     .single();
 
   if (error) return { ok: false, error: error.message };
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   return { ok: true, data: data as Lead };
 }
@@ -239,7 +240,7 @@ export async function deleteLead(leadId: string): Promise<ActionResult<{ id: str
     note: `Moved ${existing.business_name} to trash (auto-purge after 15 days)`,
   });
 
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/deleted-leads");
   revalidatePath("/overview");
   revalidatePath("/priority");
@@ -282,7 +283,7 @@ export async function restoreDeletedLead(leadId: string): Promise<ActionResult<L
     note: `Restored ${data.business_name} from trash`,
   });
 
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/deleted-leads");
   revalidatePath("/overview");
   revalidatePath("/team");
@@ -433,7 +434,7 @@ export async function logCallAction(input: {
 
   if (error) return { ok: false, error: error.message };
   await dropLeadFromTodayQueue(membership.workspace_id, input.leadId);
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   revalidatePath("/follow-ups");
   revalidatePath("/activity");

@@ -2,7 +2,9 @@ import { createClient } from "@/lib/supabase/server";
 import { calculateLeadScore } from "@/lib/leads/scoring";
 import { isConnectedOutcome, type CallOutcome } from "@/lib/leads/call-outcomes";
 import { QUALIFIED_DAILY_MAX } from "@/lib/leads/pipelines";
-import { needsResearchQueue, stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { MAINTENANCE_BOOK_CATEGORY, isMaintenanceBookLead } from "@/lib/leads/pipelines";
+import { isQualifiedMaintenanceDailyLead, needsResearchQueue, stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { missingQueueBookColumn, type QueueBook } from "@/lib/leads/queue-book";
 import { syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { todayIST, istDayRange } from "@/lib/utils/dates";
 import type { CallAttempt, DailyCallQueue, DailyEmployeeReport, DailyQueueItem, Lead } from "@/types/database";
@@ -45,7 +47,13 @@ export interface TodayStaleLead {
 const TODAY_LEAD_COLS =
   "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup, lost_reason, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, qualification_status";
 
-async function loadHotAndStale(workspaceId: string, userId: string, day: string) {
+async function loadHotAndStale(
+  workspaceId: string,
+  userId: string,
+  day: string,
+  book: QueueBook = "website",
+  workspaceWide = false,
+) {
   const supabase = await createClient();
   const weekAgo = (() => {
     const [y, m, d] = day.split("-").map(Number);
@@ -54,11 +62,10 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
 
   let followLeads: Lead[] = [];
   {
-    const res = await supabase
+    let followQuery = supabase
       .from("leads")
       .select(TODAY_LEAD_COLS)
       .eq("workspace_id", workspaceId)
-      .eq("assigned_to", userId)
       .is("archived_at", null)
       .is("deleted_at", null)
       .is("followup_completed_at", null)
@@ -66,14 +73,15 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
       .lte("next_followup_at", day)
       .order("next_followup_at", { ascending: true })
       .limit(60);
+    if (!workspaceWide) followQuery = followQuery.eq("assigned_to", userId);
+    const res = await followQuery;
     if (res.error && /lost_reason|opted_out|direct_contact_verified|pipeline_family|does not exist/i.test(res.error.message)) {
-      const fallback = await supabase
+      let fallback = supabase
         .from("leads")
         .select(
           "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup",
         )
         .eq("workspace_id", workspaceId)
-        .eq("assigned_to", userId)
         .is("archived_at", null)
         .is("deleted_at", null)
         .is("followup_completed_at", null)
@@ -81,14 +89,20 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
         .lte("next_followup_at", day)
         .order("next_followup_at", { ascending: true })
         .limit(60);
-      followLeads = (fallback.data ?? []) as Lead[];
+      if (!workspaceWide) fallback = fallback.eq("assigned_to", userId);
+      const fallbackRes = await fallback;
+      followLeads = (fallbackRes.data ?? []) as Lead[];
     } else {
       followLeads = (res.data ?? []) as Lead[];
     }
   }
 
   const hotFollowups: TodayHotLead[] = followLeads
-    .filter((l) => stillNeedsTodayCall(l, day))
+    .filter((l) =>
+      book === "maintenance"
+        ? isQualifiedMaintenanceDailyLead(l) && Boolean(l.next_followup_at && l.next_followup_at <= day)
+        : stillNeedsTodayCall(l, day) && !isMaintenanceBookLead(l),
+    )
     .slice(0, 40)
     .map((l) => {
       const kind: TodayHotLead["kind"] =
@@ -100,16 +114,17 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
       return { lead: l, kind, score: calculateLeadScore(l, day) };
     });
 
-  const { data: staleCandidates } = await supabase
+  let staleQuery = supabase
     .from("leads")
     .select(TODAY_LEAD_COLS)
     .eq("workspace_id", workspaceId)
-    .eq("assigned_to", userId)
     .is("archived_at", null)
     .is("deleted_at", null)
     .in("call_status", ["Not called", "No answer", "Follow-up"])
     .or(`last_call_at.is.null,last_call_at.lt.${weekAgo}T00:00:00+05:30`)
     .limit(80);
+  if (!workspaceWide) staleQuery = staleQuery.eq("assigned_to", userId);
+  const { data: staleCandidates } = await staleQuery;
 
   const staleIds = (staleCandidates ?? []).map((l) => l.id);
   const noAnswerByLead = new Map<string, number>();
@@ -130,7 +145,11 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
   for (const raw of staleCandidates ?? []) {
     const lead = raw as Lead;
     if (hotIds.has(lead.id)) continue;
-    if (!stillNeedsTodayCall(lead, day)) continue;
+    if (book === "maintenance") {
+      if (!isQualifiedMaintenanceDailyLead(lead)) continue;
+    } else if (!stillNeedsTodayCall(lead, day) || isMaintenanceBookLead(lead)) {
+      continue;
+    }
     const na = noAnswerByLead.get(lead.id) ?? 0;
     const untouched =
       !lead.last_call_at || lead.last_call_at.slice(0, 10) < weekAgo;
@@ -156,22 +175,54 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
   return { hotFollowups, staleRetry };
 }
 
-export async function getTodayQueueBundle(workspaceId: string, userId: string) {
+export async function getTodayQueueBundle(
+  workspaceId: string,
+  userId: string,
+  book: QueueBook = "website",
+  workspaceWide = false,
+) {
   const supabase = await createClient();
   const day = todayIST();
   await syncTodayQueueWithLeadStatus(workspaceId, userId).catch(() => 0);
-  const side = await loadHotAndStale(workspaceId, userId, day).catch(() => ({
+  const side = await loadHotAndStale(workspaceId, userId, day, book, workspaceWide).catch(() => ({
     hotFollowups: [] as TodayHotLead[],
     staleRetry: [] as TodayStaleLead[],
   }));
 
-  const { data: queue, error: queueError } = await supabase
+  const queueQuery = supabase
     .from("daily_call_queues")
     .select("*")
     .eq("workspace_id", workspaceId)
     .eq("user_id", userId)
     .eq("queue_date", day)
+    .eq("book", book)
     .maybeSingle();
+  let { data: queue, error: queueError } = await queueQuery;
+
+  if (queueError && missingQueueBookColumn(queueError.message)) {
+    if (book === "maintenance") {
+      return {
+        queue: null as DailyCallQueue | null,
+        cards: [] as TodayQueueCard[],
+        stats: emptyStats(QUALIFIED_DAILY_MAX),
+        report: null,
+        hotFollowups: [] as TodayHotLead[],
+        staleRetry: [] as TodayStaleLead[],
+        researchQueue: [] as Lead[],
+        schemaMissing: true as const,
+        bookColumnMissing: true as const,
+      };
+    }
+    const fallback = await supabase
+      .from("daily_call_queues")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", userId)
+      .eq("queue_date", day)
+      .maybeSingle();
+    queue = fallback.data;
+    queueError = fallback.error;
+  }
 
   if (queueError) {
     // Table missing until migration 000007 is applied — show empty generate UI.
@@ -198,7 +249,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
       report: null,
       hotFollowups: side.hotFollowups,
       staleRetry: side.staleRetry,
-      researchQueue: await getResearchQueue(workspaceId, userId).catch(() => [] as Lead[]),
+      researchQueue: await getResearchQueue(workspaceId, workspaceWide ? null : userId).catch(() => [] as Lead[]),
       schemaMissing: false as const,
     };
   }
@@ -315,7 +366,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     report: (reportRes.data as DailyEmployeeReport | null) ?? null,
     hotFollowups: side.hotFollowups,
     staleRetry: side.staleRetry,
-    researchQueue: await getResearchQueue(workspaceId, userId).catch(() => [] as Lead[]),
+    researchQueue: await getResearchQueue(workspaceId, workspaceWide ? null : userId).catch(() => [] as Lead[]),
     schemaMissing: false as const,
   };
 }
@@ -330,6 +381,7 @@ export async function getResearchQueue(
     .from("leads")
     .select(TODAY_LEAD_COLS)
     .eq("workspace_id", workspaceId)
+    .eq("category", MAINTENANCE_BOOK_CATEGORY)
     .is("archived_at", null)
     .is("deleted_at", null)
     .limit(400);

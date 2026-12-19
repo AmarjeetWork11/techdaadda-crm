@@ -7,6 +7,7 @@ import { enrichImportBatch } from "@/lib/import/enrich-maintenance";
 import { findExistingDuplicates } from "@/lib/import/existing-duplicates";
 import { parseLeadCsv } from "@/lib/import/parse-csv";
 import { getImportResults } from "@/lib/leads/queries";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { createClient } from "@/lib/supabase/server";
 import { escapeCsvCell } from "@/lib/utils/csv-safety";
 import type { ImportMode } from "@/types/csv";
@@ -223,7 +224,7 @@ export async function confirmCsvImport(input: {
   }
 
   revalidatePath("/overview");
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/import");
   revalidatePath("/activity");
 

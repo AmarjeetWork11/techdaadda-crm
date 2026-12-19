@@ -9,6 +9,7 @@ import {
   SECRET_NOTES_ERROR,
   notesContainSecrets,
 } from "@/lib/leads/pipelines";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead } from "@/types/database";
 
@@ -42,7 +43,7 @@ async function loadEditableLead(leadId: string) {
 }
 
 function revalidateLead() {
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/today");
   revalidatePath("/maintenance");
   revalidatePath("/research");

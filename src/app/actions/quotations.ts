@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assertCanEditLead, requireMembership } from "@/lib/auth/session";
+import { revalidateLeadBooks } from "@/lib/leads/revalidate-leads";
 import { dropLeadFromTodayQueue } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead, Quotation } from "@/types/database";
@@ -111,7 +112,7 @@ export async function createQuotation(input: z.infer<typeof quoteSchema>) {
   }
 
   revalidatePath("/quotations");
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   revalidatePath("/overview");
   revalidatePath("/today");
   revalidatePath("/priority");
@@ -177,6 +178,6 @@ export async function updateQuotationStatus(
   revalidatePath("/overview");
   revalidatePath("/today");
   revalidatePath("/priority");
-  revalidatePath("/leads");
+  revalidateLeadBooks();
   return { ok: true as const, data: data as Quotation };
 }

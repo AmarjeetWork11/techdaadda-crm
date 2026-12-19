@@ -115,5 +115,30 @@ export function normalizeBusinessName(value: string | null | undefined): string 
   return (value ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+export type LeadBook = "website" | "maintenance" | "all";
+
+export const MAINTENANCE_BOOK_CATEGORY = "Existing Business - Maintenance & Automation";
+export const MAINTENANCE_BOOK_FAMILY = "Managed Technology Services";
+
+/** Maintenance / automation book — kept separate from the classic website-development list. */
+export function isMaintenanceBookLead(lead: {
+  category?: string | null;
+  pipeline_family?: string | null;
+  qualification_status?: string | null;
+}): boolean {
+  const blob = `${lead.pipeline_family ?? ""} ${lead.category ?? ""} ${lead.qualification_status ?? ""}`.toLowerCase();
+  return /maintenance|automation|managed technology|existing software|erp|billing/.test(blob);
+}
+
+export function leadOpenHref(lead: {
+  id: string;
+  category?: string | null;
+  pipeline_family?: string | null;
+  qualification_status?: string | null;
+}): string {
+  const base = isMaintenanceBookLead(lead) ? "/maintenance-leads" : "/leads";
+  return `${base}?lead=${lead.id}`;
+}
+
 export const SECRET_NOTES_ERROR =
   "Do not store passwords, tokens or server credentials in notes. Save a vault reference instead.";

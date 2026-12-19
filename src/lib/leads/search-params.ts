@@ -45,7 +45,10 @@ export interface LeadUrlState {
   page: number;
   pageSize: number;
   archived: boolean;
+  book: "website" | "maintenance" | "all";
 }
+
+export const LEAD_BOOKS = ["website", "maintenance", "all"] as const;
 
 function first(v: string | string[] | undefined): string {
   return (Array.isArray(v) ? v[0] : v)?.trim() ?? "";
@@ -87,6 +90,7 @@ export function parseLeadSearchParams(raw: RawSearchParams): LeadUrlState & { le
     page: Number.isInteger(pageNum) && pageNum > 0 ? pageNum : 1,
     pageSize: (PAGE_SIZES as readonly number[]).includes(sizeNum) ? sizeNum : DEFAULT_PAGE_SIZE,
     archived: first(raw.archived) === "1",
+    book: (oneOf(first(raw.book), LEAD_BOOKS) || "website") as LeadUrlState["book"],
     leadId: /^[0-9a-f-]{36}$/i.test(first(raw.lead)) ? first(raw.lead) : "",
   };
 }
@@ -108,6 +112,7 @@ export function toLeadFilters(s: LeadUrlState): LeadFilters {
     page: s.page,
     pageSize: s.pageSize,
     archived: s.archived,
+    book: s.book,
   };
 }
 
@@ -128,7 +133,11 @@ export function countActiveFilters(state: LeadUrlState, defaultStatus = ""): num
   return n;
 }
 
-/** Build `/leads?...` from state, omitting defaults. `lead` keeps the detail drawer open. */
+export function leadsBookPath(book: LeadUrlState["book"] | undefined): string {
+  return book === "maintenance" ? "/maintenance-leads" : "/leads";
+}
+
+/** Build `/leads?...` or `/maintenance-leads?...` from state, omitting defaults. `lead` keeps the detail drawer open. */
 export function buildLeadsHref(
   state: Partial<LeadUrlState>,
   overrides: Partial<LeadUrlState> = {},
@@ -149,9 +158,11 @@ export function buildLeadsHref(
   if (s.due) p.set("due", s.due);
   if (s.sort && s.sort !== "updated") p.set("sort", s.sort);
   if (s.archived) p.set("archived", "1");
+  if (s.book === "all") p.set("book", "all");
   if (s.pageSize && s.pageSize !== DEFAULT_PAGE_SIZE) p.set("pageSize", String(s.pageSize));
   if (s.page && s.page > 1) p.set("page", String(s.page));
   if (leadId) p.set("lead", leadId);
   const qs = p.toString();
-  return qs ? `/leads?${qs}` : "/leads";
+  const path = leadsBookPath(s.book);
+  return qs ? `${path}?${qs}` : path;
 }

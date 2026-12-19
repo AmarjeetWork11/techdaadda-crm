@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { requireMembership } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { getPipelineBreakdown } from "@/lib/leads/queries";
+import { isMaintenanceBookLead } from "@/lib/leads/pipelines";
 import { WARM_STATUSES, type WarmLeadCard } from "@/lib/leads/pipeline";
 import { CALL_STATUSES, type CallStatus } from "@/lib/leads/status";
 
@@ -42,7 +43,7 @@ async function PipelineContent() {
   let warmQuery = supabase
     .from("leads")
     .select(
-      "id, business_name, city_state, category, public_phone, starting_price_inr, call_status, assigned_to, next_followup_at, version, updated_at",
+      "id, business_name, city_state, category, pipeline_family, qualification_status, public_phone, starting_price_inr, call_status, assigned_to, next_followup_at, version, updated_at",
     )
     .eq("workspace_id", membership.workspace_id)
     .is("archived_at", null)
@@ -62,23 +63,48 @@ async function PipelineContent() {
       : Promise.resolve({} as Record<string, number>),
   ]);
 
-  if (warmRes.error) {
+  let warmRows: Array<Record<string, unknown>> = (warmRes.data ?? []) as Array<Record<string, unknown>>;
+  if (warmRes.error && /pipeline_family|qualification_status/i.test(warmRes.error.message)) {
+    let fallback = supabase
+      .from("leads")
+      .select(
+        "id, business_name, city_state, category, public_phone, starting_price_inr, call_status, assigned_to, next_followup_at, version, updated_at",
+      )
+      .eq("workspace_id", membership.workspace_id)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .in("call_status", [...WARM_STATUSES])
+      .order("updated_at", { ascending: false })
+      .limit(300);
+    if (!isAdmin) fallback = fallback.eq("assigned_to", user.id);
+    const retry = await fallback;
+    if (retry.error) console.error("pipeline warm query", retry.error.message);
+    warmRows = (retry.data ?? []) as Array<Record<string, unknown>>;
+  } else if (warmRes.error) {
     console.error("pipeline warm query", warmRes.error.message);
   }
 
-  const warm: WarmLeadCard[] = (warmRes.data ?? []).map((row) => ({
-    id: row.id,
-    business_name: row.business_name,
-    city_state: row.city_state,
-    category: row.category,
-    public_phone: row.public_phone,
-    starting_price_inr: row.starting_price_inr != null ? Number(row.starting_price_inr) : null,
-    call_status: row.call_status as CallStatus,
-    assigned_to: row.assigned_to,
-    next_followup_at: row.next_followup_at,
-    version: row.version ?? 1,
-    updated_at: row.updated_at,
-  }));
+  const warm: WarmLeadCard[] = warmRows
+    .filter((row) =>
+      !isMaintenanceBookLead({
+        category: (row.category as string | null) ?? null,
+        pipeline_family: (row.pipeline_family as string | null) ?? null,
+        qualification_status: (row.qualification_status as string | null) ?? null,
+      }),
+    )
+    .map((row) => ({
+      id: String(row.id),
+      business_name: String(row.business_name ?? ""),
+      city_state: (row.city_state as string | null) ?? null,
+      category: (row.category as string | null) ?? null,
+      public_phone: (row.public_phone as string | null) ?? null,
+      starting_price_inr: row.starting_price_inr != null ? Number(row.starting_price_inr) : null,
+      call_status: row.call_status as CallStatus,
+      assigned_to: (row.assigned_to as string | null) ?? null,
+      next_followup_at: (row.next_followup_at as string | null) ?? null,
+      version: Number(row.version ?? 1),
+      updated_at: String(row.updated_at ?? ""),
+    }));
 
   return (
     <div className="space-y-6">
