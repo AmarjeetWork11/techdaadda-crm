@@ -17,6 +17,8 @@ import { LOST_REASONS, outcomeRequiresLostReason } from "@/lib/leads/lost-reason
 import { buildDailyQueue } from "@/lib/leads/queue";
 import { calculateLeadScore, tierFromScore } from "@/lib/leads/scoring";
 import { CALL_STATUSES } from "@/lib/leads/status";
+import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { dropLeadFromTodayQueue, syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysIST, todayIST } from "@/lib/utils/dates";
 import type { Lead } from "@/types/database";
@@ -101,10 +103,30 @@ async function loadCarryForwardItems(
     .eq("status", "pending")
     .order("position", { ascending: true });
 
+  const pendingRows = pending ?? [];
+  const pendingLeadIds = [...new Set(pendingRows.map((r) => r.lead_id as string))];
+  const leadById = new Map<
+    string,
+    { call_status: string; next_followup_at: string | null; last_call_at: string | null }
+  >();
+  if (pendingLeadIds.length > 0) {
+    const { data: carryLeads } = await supabase
+      .from("leads")
+      .select("id, call_status, next_followup_at, last_call_at")
+      .in("id", pendingLeadIds)
+      .is("deleted_at", null)
+      .is("archived_at", null);
+    for (const l of carryLeads ?? []) {
+      leadById.set(l.id, l);
+    }
+  }
+
   const seen = new Set<string>();
   const carried: CarryItem[] = [];
-  for (const row of pending ?? []) {
+  for (const row of pendingRows) {
     if (seen.has(row.lead_id)) continue;
+    const lead = leadById.get(row.lead_id);
+    if (!lead || !stillNeedsTodayCall(lead, day)) continue;
     seen.add(row.lead_id);
     carried.push({
       id: row.id,
@@ -155,7 +177,7 @@ async function fillQueueWithRanked(
   const { data: leads, error: leadsError } = await supabase
     .from("leads")
     .select(
-      "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, assigned_to",
+      "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to",
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
@@ -251,12 +273,12 @@ export async function ensureTodayQueueAction(opts?: {
     queueId = queue.id;
     generated = true;
   } else if (!opts?.topUp) {
+    await syncTodayQueueWithLeadStatus(workspaceId, user.id);
     const { count } = await supabase
       .from("daily_queue_items")
       .select("id", { count: "exact", head: true })
       .eq("queue_id", queueId)
       .neq("status", "carried");
-    // Auto top-up when under target so unfinished days keep filling
     if ((count ?? 0) >= target) {
       return { ok: true, data: { queueId, generated: false, count: count ?? 0, carried: 0 } };
     }
@@ -358,6 +380,8 @@ export async function ensureTodayQueueAction(opts?: {
       note: `Today's queue ready (${finalCount ?? 0}/${target}${carriedCount ? `, ${carriedCount} carried` : ""})`,
     });
   }
+
+  await syncTodayQueueWithLeadStatus(workspaceId, user.id);
 
   if (!opts?.silent) revalidateSales(true);
   return {
@@ -548,6 +572,8 @@ export async function recordCallAttemptAction(
     note: note ?? outcome,
   });
 
+  await dropLeadFromTodayQueue(membership.workspace_id, lead.id);
+
   revalidateSales(false);
   return {
     ok: true,
@@ -637,6 +663,8 @@ export async function moveWarmPipelineStatusAction(input: {
     .eq("workspace_id", membership.workspace_id);
 
   if (error) return { ok: false, error: error.message };
+
+  await dropLeadFromTodayQueue(membership.workspace_id, lead.id);
 
   await supabase.from("lead_activities").insert({
     workspace_id: membership.workspace_id,

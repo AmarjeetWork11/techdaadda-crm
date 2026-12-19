@@ -2,6 +2,7 @@ import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_PAGE_SIZE, DELETED_LEAD_RETENTION_DAYS } from "@/lib/leads/constants";
 import { prioritySortKey } from "@/lib/leads/status";
+import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
 import { istDayRange, todayIST } from "@/lib/utils/dates";
 import type {
   DashboardKpis,
@@ -195,38 +196,48 @@ export async function getDashboardKpis(workspaceId: string): Promise<DashboardKp
   };
 }
 
-export async function getPriorityLeads(workspaceId: string, limit = 50) {
+export async function getPriorityLeads(
+  workspaceId: string,
+  limit = 50,
+  assignedTo?: string,
+) {
   const supabase = await createClient();
-  const { data, error } = await supabase
+  const today = todayIST();
+  let query = supabase
     .from("leads")
     .select(
-      "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, updated_at, version, category",
+      "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, last_call_at, updated_at, version, category",
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
-    .not("call_status", "in", '("Lost","Do not contact","Invalid number")')
+    .in("call_status", ["Not called", "No answer", "Follow-up"])
     .order("updated_at", { ascending: false })
-    .limit(500);
+    .limit(800);
+  if (assignedTo) query = query.eq("assigned_to", assignedTo);
+
+  const { data, error } = await query;
   if (error) throw new Error(error.message);
 
-  const leads = ((data ?? []) as Lead[]).sort((a, b) => {
-    const ka = prioritySortKey(a.call_status, a.next_followup_at);
-    const kb = prioritySortKey(b.call_status, b.next_followup_at);
-    if (ka !== kb) return ka - kb;
-    const fa = a.next_followup_at ?? "9999-99-99";
-    const fb = b.next_followup_at ?? "9999-99-99";
-    if (fa !== fb) return fa.localeCompare(fb);
-    return b.updated_at.localeCompare(a.updated_at);
-  });
+  const leads = ((data ?? []) as Lead[])
+    .filter((l) => stillNeedsTodayCall(l, today))
+    .sort((a, b) => {
+      const ka = prioritySortKey(a.call_status, a.next_followup_at);
+      const kb = prioritySortKey(b.call_status, b.next_followup_at);
+      if (ka !== kb) return ka - kb;
+      const fa = a.next_followup_at ?? "9999-99-99";
+      const fb = b.next_followup_at ?? "9999-99-99";
+      if (fa !== fb) return fa.localeCompare(fb);
+      return b.updated_at.localeCompare(a.updated_at);
+    });
 
   return leads.slice(0, limit);
 }
 
-export async function getFollowUpGroups(workspaceId: string) {
+export async function getFollowUpGroups(workspaceId: string, assignedTo?: string) {
   const supabase = await createClient();
   const today = todayIST();
-  const { data, error } = await supabase
+  let query = supabase
     .from("leads")
     .select(
       "id, business_name, city_state, public_phone, call_status, next_followup_at, assigned_to, source_caller, updated_at, version",
@@ -238,6 +249,8 @@ export async function getFollowUpGroups(workspaceId: string) {
     .not("next_followup_at", "is", null)
     .order("next_followup_at", { ascending: true })
     .limit(500);
+  if (assignedTo) query = query.eq("assigned_to", assignedTo);
+  const { data, error } = await query;
   if (error) throw new Error(error.message);
 
   const leads = (data ?? []) as Lead[];

@@ -33,8 +33,11 @@ export default function FollowUpsPage() {
 }
 
 async function FollowUpsContent() {
-  const { membership } = await requireMembership();
-  const groups = await getFollowUpGroups(membership.workspace_id);
+  const { user, membership } = await requireMembership();
+  const groups = await getFollowUpGroups(
+    membership.workspace_id,
+    membership.role === "SALES" ? user.id : undefined,
+  );
   const total = groups.overdue.length + groups.today.length + groups.upcoming.length;
 
   if (total === 0) {

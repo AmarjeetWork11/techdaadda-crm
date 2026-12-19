@@ -120,4 +120,31 @@ describe("daily queue builder", () => {
     );
     expect(ranked).toHaveLength(0);
   });
+
+  it("excludes handled statuses such as quote sent and interested", () => {
+    const ranked = buildDailyQueue(
+      [
+        {
+          id: "quoted",
+          business_name: "Quoted Co",
+          call_status: "Quote sent",
+          assigned_to: "u1",
+        },
+        {
+          id: "interested",
+          business_name: "Hot Co",
+          call_status: "Interested",
+          assigned_to: "u1",
+        },
+        {
+          id: "fresh",
+          business_name: "Fresh Co",
+          call_status: "Not called",
+          assigned_to: "u1",
+        },
+      ],
+      { userId: "u1", target: 10, today: "2026-03-18" },
+    );
+    expect(ranked.map((r) => r.leadId)).toEqual(["fresh"]);
+  });
 });

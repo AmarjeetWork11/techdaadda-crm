@@ -45,7 +45,7 @@ export function buildDailyQueue(
 
   const eligible = candidates.filter((c) => {
     if (exclude.has(c.id)) return false;
-    if (!isQueueEligible(c)) return false;
+    if (!isQueueEligible(c, today)) return false;
     return true;
   });
 

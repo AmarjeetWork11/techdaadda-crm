@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assertCanEditLead, requireMembership } from "@/lib/auth/session";
+import { dropLeadFromTodayQueue } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead, Quotation } from "@/types/database";
 
@@ -99,10 +100,21 @@ export async function createQuotation(input: z.infer<typeof quoteSchema>) {
     new_values: { reference: ref, amount_inr: parsed.data.amountInr, status: parsed.data.status },
   });
 
+  const nextStatus = parsed.data.status === "sent" ? "Quote sent" : "Quote requested";
+  if (lead.call_status !== "Won" && lead.call_status !== "Lost" && lead.call_status !== "Do not contact") {
+    await supabase
+      .from("leads")
+      .update({ call_status: nextStatus, updated_by: user.id })
+      .eq("id", parsed.data.leadId)
+      .eq("workspace_id", membership.workspace_id);
+    await dropLeadFromTodayQueue(membership.workspace_id, parsed.data.leadId);
+  }
+
   revalidatePath("/quotations");
   revalidatePath("/leads");
   revalidatePath("/overview");
   revalidatePath("/today");
+  revalidatePath("/priority");
   revalidatePath("/pipeline");
   return { ok: true as const, data: data as Quotation };
 }
@@ -152,7 +164,19 @@ export async function updateQuotationStatus(
     new_values: { status },
   });
 
+  if (status === "sent" && lead.call_status !== "Won" && lead.call_status !== "Lost") {
+    await supabase
+      .from("leads")
+      .update({ call_status: "Quote sent", updated_by: user.id })
+      .eq("id", lead.id)
+      .eq("workspace_id", membership.workspace_id);
+    await dropLeadFromTodayQueue(membership.workspace_id, lead.id);
+  }
+
   revalidatePath("/quotations");
   revalidatePath("/overview");
+  revalidatePath("/today");
+  revalidatePath("/priority");
+  revalidatePath("/leads");
   return { ok: true as const, data: data as Quotation };
 }

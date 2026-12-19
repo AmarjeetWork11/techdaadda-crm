@@ -19,7 +19,7 @@ export default function PriorityPage() {
     <>
       <PageHeader
         title="Priority leads"
-        description="Interested leads first, then pipeline follow-ups due now, then scheduled and uncalled leads. Closed leads are excluded."
+        description="Only leads that still need a call today. Handled statuses (quote sent, interested, won) are removed automatically."
         actions={
           <Button asChild variant="outline">
             <Link href="/leads">All leads</Link>
@@ -34,15 +34,16 @@ export default function PriorityPage() {
 }
 
 async function PriorityContent() {
-  const { membership } = await requireMembership();
-  const leads = await getPriorityLeads(membership.workspace_id, 100);
+  const { user, membership } = await requireMembership();
+  const assignedTo = membership.role === "SALES" ? user.id : undefined;
+  const leads = await getPriorityLeads(membership.workspace_id, 100, assignedTo);
 
   if (leads.length === 0) {
     return (
       <EmptyState
         icon={Filter}
         title="No priority leads"
-        description="Active leads will appear here once they exist and are not closed."
+        description="Uncalled, retry and due follow-up leads appear here. Handled leads drop off automatically."
         action={
           <Button asChild variant="accent">
             <Link href="/leads">Go to leads</Link>
@@ -52,14 +53,17 @@ async function PriorityContent() {
     );
   }
 
-  const hot = leads.filter((l) => prioritySortKey(l.call_status, l.next_followup_at) === 1);
-  const dueNow = leads.filter((l) => prioritySortKey(l.call_status, l.next_followup_at) === 2);
-  const rest = leads.filter((l) => prioritySortKey(l.call_status, l.next_followup_at) > 2);
+  const dueNow = leads.filter((l) => {
+    const key = prioritySortKey(l.call_status, l.next_followup_at);
+    return key === 1 || key === 2 || l.call_status === "Follow-up";
+  });
+  const retry = leads.filter((l) => l.call_status === "No answer" && !dueNow.includes(l));
+  const fresh = leads.filter((l) => l.call_status === "Not called" && !dueNow.includes(l));
 
   const sections = [
-    { key: "hot", title: "Hot — Interested", description: "Confirm scope and send a quote.", leads: hot },
-    { key: "due", title: "Due now", description: "Pipeline leads with a follow-up that is overdue or due today.", leads: dueNow },
-    { key: "rest", title: "Scheduled & other", description: "Future follow-ups, retries and uncalled leads.", leads: rest },
+    { key: "due", title: "Due now", description: "Follow-ups overdue or due today that still need a call.", leads: dueNow },
+    { key: "retry", title: "Retry", description: "No-answer leads that have not been handled today.", leads: retry },
+    { key: "fresh", title: "Not called", description: "Fresh leads still waiting for the first call.", leads: fresh },
   ].filter((s) => s.leads.length > 0);
 
   return (

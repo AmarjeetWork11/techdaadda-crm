@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assertCanEditLead, requireAdmin, requireMembership } from "@/lib/auth/session";
 import { CALL_STATUSES, WEBSITE_STATUSES } from "@/lib/leads/status";
+import { dropLeadFromTodayQueue } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import type { Lead } from "@/types/database";
 
@@ -131,11 +132,16 @@ export async function updateLead(input: z.infer<typeof updateLeadSchema>): Promi
     };
   }
 
+  if (parsed.data.call_status && parsed.data.call_status !== (existing as Lead).call_status) {
+    await dropLeadFromTodayQueue(membership.workspace_id, id);
+  }
+
   revalidatePath("/leads");
   revalidatePath("/overview");
   revalidatePath("/priority");
   revalidatePath("/follow-ups");
   revalidatePath("/pipeline");
+  revalidatePath("/today");
   return { ok: true, data: data as Lead };
 }
 
@@ -403,9 +409,12 @@ export async function logCallAction(input: {
   });
 
   if (error) return { ok: false, error: error.message };
+  await dropLeadFromTodayQueue(membership.workspace_id, input.leadId);
   revalidatePath("/leads");
   revalidatePath("/overview");
   revalidatePath("/follow-ups");
   revalidatePath("/activity");
+  revalidatePath("/today");
+  revalidatePath("/priority");
   return { ok: true, data: data as Lead };
 }

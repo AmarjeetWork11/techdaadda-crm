@@ -1,6 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
 import { calculateLeadScore } from "@/lib/leads/scoring";
 import { isConnectedOutcome, type CallOutcome } from "@/lib/leads/call-outcomes";
+import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { todayIST, istDayRange } from "@/lib/utils/dates";
 import type { CallAttempt, DailyCallQueue, DailyEmployeeReport, DailyQueueItem, Lead } from "@/types/database";
 
@@ -38,8 +40,6 @@ export interface TodayStaleLead {
   noAnswerCount: number;
   score: ReturnType<typeof calculateLeadScore>;
 }
-
-const CLOSED = ["Won", "Lost", "Do not contact", "Invalid number"] as const;
 
 const TODAY_LEAD_COLS =
   "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup, lost_reason";
@@ -86,9 +86,8 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
     }
   }
 
-  const closedSet = new Set<string>(CLOSED);
   const hotFollowups: TodayHotLead[] = followLeads
-    .filter((l) => !closedSet.has(l.call_status))
+    .filter((l) => stillNeedsTodayCall(l, day))
     .slice(0, 40)
     .map((l) => {
       const kind: TodayHotLead["kind"] =
@@ -130,6 +129,7 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
   for (const raw of staleCandidates ?? []) {
     const lead = raw as Lead;
     if (hotIds.has(lead.id)) continue;
+    if (!stillNeedsTodayCall(lead, day)) continue;
     const na = noAnswerByLead.get(lead.id) ?? 0;
     const untouched =
       !lead.last_call_at || lead.last_call_at.slice(0, 10) < weekAgo;
@@ -158,6 +158,7 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
 export async function getTodayQueueBundle(workspaceId: string, userId: string) {
   const supabase = await createClient();
   const day = todayIST();
+  await syncTodayQueueWithLeadStatus(workspaceId, userId).catch(() => 0);
   const side = await loadHotAndStale(workspaceId, userId, day).catch(() => ({
     hotFollowups: [] as TodayHotLead[],
     staleRetry: [] as TodayStaleLead[],
@@ -269,8 +270,9 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     .map((item) => {
       const lead = leadMap.get(item.lead_id);
       if (!lead) return null;
+      const handled = item.status === "pending" && !stillNeedsTodayCall(lead, day);
       return {
-        item,
+        item: handled ? { ...item, status: "called" as const } : item,
         lead,
         score: calculateLeadScore(lead),
         attempts: attemptsByLead.get(item.lead_id) ?? [],
@@ -279,9 +281,9 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     .filter(Boolean) as TodayQueueCard[];
 
   const outcomes = (dayAttemptsRes.data ?? []).map((a) => a.outcome as CallOutcome);
-  const pending = list.filter((i) => i.status === "pending").length;
-  const called = list.filter((i) => i.status === "called").length;
-  const skipped = list.filter((i) => i.status === "skipped").length;
+  const pending = cards.filter((c) => c.item.status === "pending").length;
+  const called = cards.filter((c) => c.item.status === "called").length;
+  const skipped = cards.filter((c) => c.item.status === "skipped").length;
 
   const stats: TodayWorkStats = {
     target: queue.target_count,

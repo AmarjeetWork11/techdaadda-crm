@@ -1,5 +1,6 @@
 import type { CallStatus, WebsiteStatus } from "@/lib/leads/status";
 import { CLOSED_STATUSES } from "@/lib/leads/status";
+import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
 import { todayIST } from "@/lib/utils/dates";
 
 export const PRIORITY_TIERS = ["P1", "P2", "P3", "P4"] as const;
@@ -38,6 +39,7 @@ export interface ScoreableLead {
   calling_script?: string | null;
   notes?: string | null;
   next_followup_at?: string | null;
+  last_call_at?: string | null;
   score_override?: number | null;
   imported_call_status?: string | null;
 }
@@ -212,7 +214,6 @@ export function queueBucketRank(lead: ScoreableLead, today: string = todayIST())
   const fu = lead.next_followup_at;
   if (fu && fu < today && !CLOSED_STATUSES.includes(status as CallStatus)) return 1; // overdue
   if (fu === today) return 2; // today
-  if (status === "Interested") return 3;
   if (status === "Not called") {
     const scored = calculateLeadScore(lead, today);
     if (scored.effectiveScore >= 60) return 4; // high priority fresh
@@ -220,12 +221,10 @@ export function queueBucketRank(lead: ScoreableLead, today: string = todayIST())
     return 7; // low
   }
   if (status === "No answer") return 5; // retry
-  if (["Management call", "Quote requested", "Quote sent", "Follow-up"].includes(status)) return 3;
+  if (status === "Follow-up") return 3;
   return 8;
 }
 
-export function isQueueEligible(lead: ScoreableLead): boolean {
-  const status = lead.call_status ?? "";
-  if (CLOSED_STATUSES.includes(status as CallStatus)) return false;
-  return true;
+export function isQueueEligible(lead: ScoreableLead, today: string = todayIST()): boolean {
+  return stillNeedsTodayCall(lead, today);
 }
