@@ -1,5 +1,6 @@
 import Papa from "papaparse";
 import { normalizeCallStatus, normalizeWebsiteStatus } from "@/lib/leads/status";
+import { normalizeWebsiteDomain } from "@/lib/leads/pipelines";
 import { normalizePhone } from "@/lib/utils/phone";
 import {
   mapCsvHeaders,
@@ -22,6 +23,7 @@ export interface ParseCsvResult {
   ambiguousStatusCount: number;
   duplicateGroups: Array<{ key: string; rowNumbers: number[] }>;
   sharedPhones: Array<{ phone: string; rowNumbers: number[]; businesses: string[] }>;
+  sharedDomains: Array<{ domain: string; rowNumbers: number[]; businesses: string[] }>;
 }
 
 function cell(row: RawCsvRow, header: string | null | undefined): string {
@@ -49,6 +51,7 @@ export function parseLeadCsv(content: string, fileName: string): ParseCsvResult 
 
   const nameCityBuckets = new Map<string, number[]>();
   const phoneBuckets = new Map<string, { rows: number[]; businesses: string[] }>();
+  const domainBuckets = new Map<string, { rows: number[]; businesses: string[] }>();
 
   parsed.data.forEach((raw, index) => {
     const rowNumber = index + 2; // 1-based + header
@@ -101,6 +104,18 @@ export function parseLeadCsv(content: string, fileName: string): ParseCsvResult 
       nameCityBuckets.set(dupKey, list);
     }
 
+    const domain = normalizeWebsiteDomain(payload.website_url);
+    if (domain) {
+      const bucket = domainBuckets.get(domain) ?? { rows: [], businesses: [] };
+      bucket.rows.push(rowNumber);
+      if (payload.business_name) bucket.businesses.push(payload.business_name);
+      domainBuckets.set(domain, bucket);
+    }
+
+    if (payload.notes && /password\s*[:=]|api[_-]?key\s*[:=]|access[_-]?token\s*[:=]/i.test(payload.notes)) {
+      issues.push("Notes look like they contain credentials — remove secrets before import");
+    }
+
     // Preserve original statuses into imported_* if blank
     if (!payload.imported_call_status && payload.call_status) {
       payload.imported_call_status = payload.call_status;
@@ -129,6 +144,10 @@ export function parseLeadCsv(content: string, fileName: string): ParseCsvResult 
     })
     .map(([phone, v]) => ({ phone, rowNumbers: v.rows, businesses: [...new Set(v.businesses)] }));
 
+  const sharedDomains = [...domainBuckets.entries()]
+    .filter(([, v]) => v.rows.length > 1)
+    .map(([domain, v]) => ({ domain, rowNumbers: v.rows, businesses: [...new Set(v.businesses)] }));
+
   return {
     fileName,
     headers,
@@ -140,6 +159,7 @@ export function parseLeadCsv(content: string, fileName: string): ParseCsvResult 
     ambiguousStatusCount,
     duplicateGroups,
     sharedPhones,
+    sharedDomains,
   };
 }
 

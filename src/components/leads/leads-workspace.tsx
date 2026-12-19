@@ -8,7 +8,18 @@ import { LeadDetailSheet } from "@/components/leads/lead-detail-sheet";
 import { LeadsTable, type LeadRow } from "@/components/leads/leads-table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { buildLeadsHref, type LeadUrlState } from "@/lib/leads/search-params";
-import type { Lead, LeadActivity, Payment, Quotation } from "@/types/database";
+import type {
+  CredentialReference,
+  Lead,
+  LeadActivity,
+  LeadContact,
+  MaintenanceContract,
+  MaintenancePackage,
+  Opportunity,
+  Payment,
+  Quotation,
+  TechnicalAssessment,
+} from "@/types/database";
 
 interface MemberOption {
   user_id: string;
@@ -22,6 +33,13 @@ interface DetailBundle {
   quotations: Quotation[];
   payments: Payment[];
   whatsappTemplate: string;
+  opportunities?: Opportunity[];
+  contacts?: LeadContact[];
+  assessment?: TechnicalAssessment | null;
+  contracts?: MaintenanceContract[];
+  packages?: MaintenancePackage[];
+  credentialRefs?: CredentialReference[];
+  schemaMissing?: boolean;
 }
 
 interface LeadsWorkspaceProps {
@@ -125,6 +143,13 @@ export function LeadsWorkspace({
           activities={activeDetail.activities}
           quotations={activeDetail.quotations}
           payments={activeDetail.payments}
+          opportunities={activeDetail.opportunities}
+          contacts={activeDetail.contacts}
+          assessment={activeDetail.assessment}
+          contracts={activeDetail.contracts}
+          packages={activeDetail.packages}
+          credentialRefs={activeDetail.credentialRefs}
+          schemaMissing={activeDetail.schemaMissing}
           members={members}
           isAdmin={isAdmin}
           currentUserId={currentUserId}

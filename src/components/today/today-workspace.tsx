@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -71,6 +72,7 @@ export function TodayWorkspace({
   schemaMissing = false,
   hotFollowups: initialHot = [],
   staleRetry: initialStale = [],
+  researchQueue = [],
   whatsappTemplate,
   callerName,
 }: {
@@ -81,6 +83,7 @@ export function TodayWorkspace({
   schemaMissing?: boolean;
   hotFollowups?: TodayHotLead[];
   staleRetry?: TodayStaleLead[];
+  researchQueue?: Lead[];
   whatsappTemplate: string;
   callerName: string;
 }) {
@@ -100,6 +103,8 @@ export function TodayWorkspace({
   const autoStarted = useRef(false);
 
   useEffect(() => {
+    // Sync server-rendered queue after router.refresh() following a call outcome.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- keep local queue in sync with RSC props
     setCardsState(initialCards);
     setStats(initialStats);
     setHasQueue(initialHasQueue);
@@ -171,7 +176,7 @@ export function TodayWorkspace({
       action: {
         label: "My Leads",
         onClick: () => {
-          window.location.href = `/leads?leadId=${lead.id}`;
+          router.push(`/leads?leadId=${lead.id}`);
         },
       },
     });
@@ -213,6 +218,33 @@ export function TodayWorkspace({
         <Stat label="Demos" value={stats.demos} />
         <Stat label="Quotes req." value={stats.quotes} />
       </div>
+
+      {researchQueue.length > 0 ? (
+        <Card className="space-y-2 border-slate-200 p-3">
+          <div className="text-sm font-semibold text-navy-900">
+            Research and qualification queue · {researchQueue.length}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            These maintenance leads do not yet have a verified decision-maker route, so they stay off the daily
+            qualified list of 10. Record an outcome or skip reason after you qualify a route.
+          </p>
+          <ul className="flex flex-wrap gap-2">
+            {researchQueue.slice(0, 20).map((lead) => (
+              <li key={lead.id}>
+                <Link
+                  href={`/leads?lead=${lead.id}`}
+                  className="inline-block rounded-md border border-border bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <span className="font-semibold text-navy-900">{lead.business_name}</span>
+                  <span className="mt-0.5 block text-[10px] uppercase tracking-wide text-slate-600">
+                    Verify decision maker
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
 
       {hotFollowups.length > 0 ? (
         <Card className="space-y-2 border-amber-200 bg-amber-50/70 p-3">
@@ -715,7 +747,7 @@ function LeadWorkCard({
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="skip-x">Explanation {skipReason === "Other" ? "(required)" : "(optional)"}</Label>
+                <Label htmlFor="skip-x">Explanation (required)</Label>
                 <Textarea id="skip-x" rows={2} value={skipExplain} onChange={(e) => setSkipExplain(e.target.value)} />
               </div>
               <Button variant="outline" disabled={busy || pending} onClick={saveSkip}>

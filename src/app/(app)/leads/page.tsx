@@ -10,6 +10,7 @@ import { LeadFilters } from "@/components/leads/lead-filters";
 import { LeadsWorkspace } from "@/components/leads/leads-workspace";
 import { Button } from "@/components/ui/button";
 import { requireMembership } from "@/lib/auth/session";
+import { getLeadOpportunityBundle } from "@/lib/leads/opportunity-queries";
 import {
   getLead,
   getLeadActivities,
@@ -79,11 +80,12 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
 
   let initialDetail = null;
   if (leadId) {
-    const [lead, activities, money, settings] = await Promise.all([
+    const [lead, activities, money, settings, extras] = await Promise.all([
       getLead(workspaceId, leadId),
       getLeadActivities(workspaceId, leadId),
       getLeadQuotesAndPayments(workspaceId, leadId),
       getSettings(workspaceId),
+      getLeadOpportunityBundle(workspaceId, leadId),
     ]);
     if (lead) {
       initialDetail = {
@@ -92,6 +94,13 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
         quotations: money.quotations,
         payments: money.payments,
         whatsappTemplate: settings?.whatsapp_template || DEFAULT_WA_TEMPLATE,
+        opportunities: extras.opportunities,
+        contacts: extras.contacts,
+        assessment: extras.assessment,
+        contracts: extras.contracts,
+        packages: extras.packages,
+        credentialRefs: extras.credentialRefs,
+        schemaMissing: extras.schemaMissing,
       };
     }
   }
@@ -161,7 +170,7 @@ async function LeadsContent({ searchParams }: { searchParams: Promise<RawSearchP
                 </Button>
               ) : (
                 <Button asChild variant="accent">
-                  <Link href="/today">Open Today's Work</Link>
+                  <Link href="/today">Open Today&apos;s Work</Link>
                 </Button>
               )
             }

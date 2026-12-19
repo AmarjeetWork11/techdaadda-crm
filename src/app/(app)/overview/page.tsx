@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { requireMembership } from "@/lib/auth/session";
+import { getAdminCommercialAnalytics, resolveDateRange, type DatePreset } from "@/lib/leads/admin-analytics";
 import {
   getDashboardKpis,
   getFollowUpGroups,
@@ -27,7 +28,11 @@ import { formatDateIST, todayIST } from "@/lib/utils/dates";
 export const metadata: Metadata = { title: "Overview" };
 export const dynamic = "force-dynamic";
 
-export default function OverviewPage() {
+export default function OverviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ range?: string; from?: string; to?: string }>;
+}) {
   return (
     <Suspense
       fallback={
@@ -38,22 +43,36 @@ export default function OverviewPage() {
         </div>
       }
     >
-      <OverviewContent />
+      <OverviewContent searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function OverviewContent() {
+async function OverviewContent({
+  searchParams,
+}: {
+  searchParams: Promise<{ range?: string; from?: string; to?: string }>;
+}) {
+  const sp = await searchParams;
   const { membership } = await requireMembership();
   const workspaceId = membership.workspace_id;
   const todayLabel = formatDateIST(todayIST());
+  const preset: DatePreset = (["today", "week", "month", "quarter", "custom"] as const).includes(
+    (sp.range as DatePreset) ?? "today",
+  )
+    ? ((sp.range as DatePreset) ?? "today")
+    : "today";
+  const range = resolveDateRange(preset, sp.from, sp.to);
 
-  const [kpis, breakdown, byState, priority, followUps] = await Promise.all([
+  const [kpis, breakdown, byState, priority, followUps, commercial] = await Promise.all([
     getDashboardKpis(workspaceId),
     getPipelineBreakdown(workspaceId),
     getLeadsByState(workspaceId),
     getPriorityLeads(workspaceId, 8),
     getFollowUpGroups(workspaceId),
+    membership.role === "ADMIN"
+      ? getAdminCommercialAnalytics(workspaceId, range.from, range.to)
+      : Promise.resolve(null),
   ]);
 
   const header = (
@@ -110,6 +129,75 @@ async function OverviewContent() {
   return (
     <div className="space-y-6">
       {header}
+      {membership.role === "ADMIN" ? (
+        <section aria-label="Date range" className="space-y-3">
+          <div className="flex flex-wrap gap-2 text-sm">
+            {(
+              [
+                ["today", "Today"],
+                ["week", "Week"],
+                ["month", "Month"],
+                ["quarter", "Quarter"],
+              ] as const
+            ).map(([key, label]) => (
+              <Link
+                key={key}
+                href={`/overview?range=${key}`}
+                className={`rounded-md border px-3 py-1.5 ${range.preset === key ? "border-navy-900 bg-navy-900 text-white" : "border-border"}`}
+              >
+                {label}
+              </Link>
+            ))}
+          </div>
+          <form method="get" className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-card p-3">
+            <input type="hidden" name="range" value="custom" />
+            <label className="text-xs font-semibold text-slate-600">
+              From
+              <input type="date" name="from" defaultValue={range.from} className="mt-1 block h-9 rounded-md border border-input bg-white px-2 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">
+              To
+              <input type="date" name="to" defaultValue={range.to} className="mt-1 block h-9 rounded-md border border-input bg-white px-2 text-sm" />
+            </label>
+            <button type="submit" className="inline-flex h-9 items-center rounded-md bg-navy-900 px-3 text-sm font-semibold text-white">
+              Custom range
+            </button>
+          </form>
+          {commercial ? (
+            <>
+              {commercial.schemaMissing ? (
+                <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Run supabase/migrations/20260318000010_maintenance_opportunities.sql to enable maintenance and opportunity analytics.
+                </p>
+              ) : null}
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+                <StatCard label="Leads assigned" value={commercial.assigned} />
+                <StatCard label="Leads contacted" value={commercial.contacted} hint={`${range.from} to ${range.to}`} />
+                <StatCard label="Verified decision-makers reached" value={commercial.verifiedReached} />
+                <StatCard label="Interested leads" value={commercial.interested} />
+                <StatCard label="Quotations sent" value={commercial.quotesSent} />
+                <StatCard label="Closed deals" value={commercial.closed} tone="green" />
+                <StatCard label="High-priority skips" value={commercial.skipped} hint={Object.entries(commercial.skipReasons).map(([k, v]) => `${k}: ${v}`).join(" · ") || "No skip reasons in range"} />
+                <StatCard label="Estimated pipeline" value={formatINR(commercial.estimatedPipeline)} hint="Quotes and indicative opportunities — not cash" />
+                <StatCard label="New development revenue" value={formatINR(commercial.developmentCash)} hint="Cash received excluding maintenance notes" />
+                <StatCard label="Active maintenance contracts" value={commercial.activeContracts} />
+                <StatCard label="Contracted MRR" value={formatINR(commercial.contractedMrr)} hint="Confirmed contracts only" />
+                <StatCard label="Maintenance cash received" value={formatINR(commercial.maintenanceCash)} />
+                <StatCard label="Outstanding invoices" value={commercial.outstandingInvoices} />
+                <StatCard label="Upcoming renewals" value={commercial.upcomingRenewals} />
+                <StatCard label="Hours committed" value={commercial.hoursCommitted} hint="Included engineering hours on active contracts" />
+              </div>
+              <p className="text-sm">
+                Employee-wise calling performance for this range is on{" "}
+                <Link href={`/reports?from=${range.from}&to=${range.to}`} className="font-semibold text-accent-strong hover:underline">
+                  Daily reports
+                </Link>
+                .
+              </p>
+            </>
+          ) : null}
+        </section>
+      ) : null}
       <section aria-label="Daily call progress">
         <Card className="p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">

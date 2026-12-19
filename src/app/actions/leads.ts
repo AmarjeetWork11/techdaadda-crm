@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { assertCanEditLead, requireAdmin, requireMembership } from "@/lib/auth/session";
+import { SECRET_NOTES_ERROR, notesContainSecrets } from "@/lib/leads/pipelines";
 import { CALL_STATUSES, WEBSITE_STATUSES } from "@/lib/leads/status";
 import { dropLeadFromTodayQueue } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
@@ -54,6 +55,7 @@ export type ActionResult<T = unknown> =
 export async function createLead(input: z.infer<typeof createLeadSchema>): Promise<ActionResult<Lead>> {
   const parsed = createLeadSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  if (notesContainSecrets(parsed.data.notes)) return { ok: false, error: SECRET_NOTES_ERROR };
 
   const { user, membership } = await requireMembership();
   const supabase = await createClient();
@@ -89,6 +91,9 @@ export async function createLead(input: z.infer<typeof createLeadSchema>): Promi
 export async function updateLead(input: z.infer<typeof updateLeadSchema>): Promise<ActionResult<Lead>> {
   const parsed = updateLeadSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  if (notesContainSecrets(parsed.data.notes) || notesContainSecrets(parsed.data.calling_script) || notesContainSecrets(parsed.data.suggested_pitch)) {
+    return { ok: false, error: SECRET_NOTES_ERROR };
+  }
 
   const { user, membership } = await requireMembership();
   const supabase = await createClient();
@@ -345,6 +350,13 @@ export async function getLeadDetailAction(leadId: string): Promise<
     quotations: import("@/types/database").Quotation[];
     payments: import("@/types/database").Payment[];
     whatsappTemplate: string;
+    opportunities: import("@/types/database").Opportunity[];
+    contacts: import("@/types/database").LeadContact[];
+    assessment: import("@/types/database").TechnicalAssessment | null;
+    contracts: import("@/types/database").MaintenanceContract[];
+    packages: import("@/types/database").MaintenancePackage[];
+    credentialRefs: import("@/types/database").CredentialReference[];
+    schemaMissing: boolean;
   }>
 > {
   const id = z.string().uuid().safeParse(leadId);
@@ -355,11 +367,13 @@ export async function getLeadDetailAction(leadId: string): Promise<
     "@/lib/leads/queries"
   );
 
-  const [lead, activities, money, settings] = await Promise.all([
+  const { getLeadOpportunityBundle } = await import("@/lib/leads/opportunity-queries");
+  const [lead, activities, money, settings, extras] = await Promise.all([
     getLead(membership.workspace_id, id.data),
     getLeadActivities(membership.workspace_id, id.data),
     getLeadQuotesAndPayments(membership.workspace_id, id.data),
     getSettings(membership.workspace_id),
+    getLeadOpportunityBundle(membership.workspace_id, id.data),
   ]);
 
   if (!lead) return { ok: false, error: "Lead not found" };
@@ -374,6 +388,13 @@ export async function getLeadDetailAction(leadId: string): Promise<
       whatsappTemplate:
         settings?.whatsapp_template ||
         "Hello {{business_name}}, this is {{caller_name}} from TechDaAdda. Following up on our discussion about your website/app needs. When would be a good time to connect?",
+      opportunities: extras.opportunities,
+      contacts: extras.contacts,
+      assessment: extras.assessment,
+      contracts: extras.contracts,
+      packages: extras.packages,
+      credentialRefs: extras.credentialRefs,
+      schemaMissing: extras.schemaMissing,
     },
   };
 }
@@ -400,6 +421,8 @@ export async function logCallAction(input: {
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Not authorized" };
   }
+
+  if (notesContainSecrets(input.note)) return { ok: false, error: SECRET_NOTES_ERROR };
 
   const { data, error } = await supabase.rpc("log_call", {
     p_lead_id: input.leadId,

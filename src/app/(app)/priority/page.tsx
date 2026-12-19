@@ -19,7 +19,7 @@ export default function PriorityPage() {
     <>
       <PageHeader
         title="Priority leads"
-        description="Only leads that still need a call today. Handled statuses (quote sent, interested, won) are removed automatically."
+        description="Qualified daily opportunities: due follow-ups, interested clients and quote requests. Unverified maintenance decision-makers stay in the research queue."
         actions={
           <Button asChild variant="outline">
             <Link href="/leads">All leads</Link>

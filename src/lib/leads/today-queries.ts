@@ -1,7 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
 import { calculateLeadScore } from "@/lib/leads/scoring";
 import { isConnectedOutcome, type CallOutcome } from "@/lib/leads/call-outcomes";
-import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { QUALIFIED_DAILY_MAX } from "@/lib/leads/pipelines";
+import { needsResearchQueue, stillNeedsTodayCall } from "@/lib/leads/today-priority";
 import { syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { todayIST, istDayRange } from "@/lib/utils/dates";
 import type { CallAttempt, DailyCallQueue, DailyEmployeeReport, DailyQueueItem, Lead } from "@/types/database";
@@ -42,7 +43,7 @@ export interface TodayStaleLead {
 }
 
 const TODAY_LEAD_COLS =
-  "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup, lost_reason";
+  "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, next_followup_time, followup_method, followup_completed_at, assigned_to, last_call_at, whatsapp_followup, lost_reason, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, qualification_status";
 
 async function loadHotAndStale(workspaceId: string, userId: string, day: string) {
   const supabase = await createClient();
@@ -65,7 +66,7 @@ async function loadHotAndStale(workspaceId: string, userId: string, day: string)
       .lte("next_followup_at", day)
       .order("next_followup_at", { ascending: true })
       .limit(60);
-    if (res.error && /lost_reason|does not exist/i.test(res.error.message)) {
+    if (res.error && /lost_reason|opted_out|direct_contact_verified|pipeline_family|does not exist/i.test(res.error.message)) {
       const fallback = await supabase
         .from("leads")
         .select(
@@ -178,10 +179,11 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
       return {
         queue: null as DailyCallQueue | null,
         cards: [] as TodayQueueCard[],
-        stats: emptyStats(30),
+        stats: emptyStats(QUALIFIED_DAILY_MAX),
         report: null,
         hotFollowups: [] as TodayHotLead[],
         staleRetry: [] as TodayStaleLead[],
+        researchQueue: [] as Lead[],
         schemaMissing: true as const,
       };
     }
@@ -192,10 +194,11 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     return {
       queue: null as DailyCallQueue | null,
       cards: [] as TodayQueueCard[],
-      stats: emptyStats(30),
+      stats: emptyStats(QUALIFIED_DAILY_MAX),
       report: null,
       hotFollowups: side.hotFollowups,
       staleRetry: side.staleRetry,
+      researchQueue: await getResearchQueue(workspaceId, userId).catch(() => [] as Lead[]),
       schemaMissing: false as const,
     };
   }
@@ -241,7 +244,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
         .order("created_at", { ascending: false })
         .limit(240),
     ]);
-    if (leadsRes.error && /lost_reason|does not exist/i.test(leadsRes.error.message)) {
+    if (leadsRes.error && /lost_reason|opted_out|direct_contact_verified|pipeline_family|does not exist/i.test(leadsRes.error.message)) {
       const fallback = await supabase
         .from("leads")
         .select(
@@ -286,7 +289,7 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
   const skipped = cards.filter((c) => c.item.status === "skipped").length;
 
   const stats: TodayWorkStats = {
-    target: queue.target_count,
+    target: Math.min(queue.target_count, QUALIFIED_DAILY_MAX),
     assigned: list.length,
     pending,
     called,
@@ -312,8 +315,31 @@ export async function getTodayQueueBundle(workspaceId: string, userId: string) {
     report: (reportRes.data as DailyEmployeeReport | null) ?? null,
     hotFollowups: side.hotFollowups,
     staleRetry: side.staleRetry,
+    researchQueue: await getResearchQueue(workspaceId, userId).catch(() => [] as Lead[]),
     schemaMissing: false as const,
   };
+}
+
+export async function getResearchQueue(
+  workspaceId: string,
+  userId: string | null,
+  limit = 40,
+): Promise<Lead[]> {
+  const supabase = await createClient();
+  let query = supabase
+    .from("leads")
+    .select(TODAY_LEAD_COLS)
+    .eq("workspace_id", workspaceId)
+    .is("archived_at", null)
+    .is("deleted_at", null)
+    .limit(400);
+  if (userId) query = query.eq("assigned_to", userId);
+  const { data, error } = await query;
+  if (error) {
+    if (/opted_out|direct_contact_verified|pipeline_family|does not exist/i.test(error.message)) return [];
+    throw new Error(error.message);
+  }
+  return ((data ?? []) as Lead[]).filter((lead) => needsResearchQueue(lead)).slice(0, limit);
 }
 
 function emptyStats(target: number): TodayWorkStats {

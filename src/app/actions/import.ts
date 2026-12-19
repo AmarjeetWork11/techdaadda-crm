@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireMembership } from "@/lib/auth/session";
+import { enrichImportBatch } from "@/lib/import/enrich-maintenance";
+import { findExistingDuplicates } from "@/lib/import/existing-duplicates";
 import { parseLeadCsv } from "@/lib/import/parse-csv";
 import { getImportResults } from "@/lib/leads/queries";
 import { createClient } from "@/lib/supabase/server";
@@ -12,7 +14,7 @@ import type { ImportMode } from "@/types/csv";
 const BATCH_SIZE = 100;
 
 export async function previewCsvImport(formData: FormData) {
-  await requireMembership();
+  const { membership } = await requireMembership();
   const file = formData.get("file");
   if (!(file instanceof File)) {
     return { ok: false as const, error: "No file uploaded" };
@@ -27,6 +29,49 @@ export async function previewCsvImport(formData: FormData) {
   const text = await file.text();
   const preview = parseLeadCsv(text, file.name);
 
+  const supabase = await createClient();
+  let existingLeads: Array<{
+    id: string;
+    business_name: string;
+    normalized_business_name: string | null;
+    normalized_phone: string | null;
+    website_domain: string | null;
+    website_url: string | null;
+    normalized_city_state: string | null;
+  }> = [];
+  {
+    const withDomain = await supabase
+      .from("leads")
+      .select(
+        "id, business_name, normalized_business_name, normalized_phone, website_domain, website_url, normalized_city_state",
+      )
+      .eq("workspace_id", membership.workspace_id)
+      .is("deleted_at", null)
+      .limit(10000);
+    if (withDomain.error && /website_domain/i.test(withDomain.error.message)) {
+      const fallback = await supabase
+        .from("leads")
+        .select(
+          "id, business_name, normalized_business_name, normalized_phone, website_url, normalized_city_state",
+        )
+        .eq("workspace_id", membership.workspace_id)
+        .is("deleted_at", null)
+        .limit(10000);
+      existingLeads = (fallback.data ?? []).map((row) => ({ ...row, website_domain: null }));
+    } else {
+      existingLeads = (withDomain.data ?? []).map((row) => ({
+        ...row,
+        website_domain: row.website_domain ?? null,
+      }));
+    }
+  }
+
+  const existingDuplicates = findExistingDuplicates(preview.rows, existingLeads);
+  const validationIssues = preview.rows
+    .filter((r) => r.issues.length > 0)
+    .slice(0, 50)
+    .map((r) => ({ rowNumber: r.rowNumber, businessName: r.payload.business_name ?? "", issues: r.issues }));
+
   return {
     ok: true as const,
     data: {
@@ -39,6 +84,10 @@ export async function previewCsvImport(formData: FormData) {
       ambiguousStatusCount: preview.ambiguousStatusCount,
       duplicateGroups: preview.duplicateGroups.slice(0, 50),
       sharedPhones: preview.sharedPhones.slice(0, 50),
+      sharedDomains: preview.sharedDomains.slice(0, 50),
+      existingDuplicates: existingDuplicates.slice(0, 50),
+      validationIssues,
+      validRowCount: preview.rows.filter((r) => r.issues.length === 0 && r.payload.business_name).length,
       // Keep payloads for confirm step in client memory — do not store raw file server-side
       rows: preview.rows.map((r) => ({
         ...r,
@@ -161,6 +210,17 @@ export async function confirmCsvImport(input: {
       completed_at: new Date().toISOString(),
     })
     .eq("id", batch.id);
+
+  try {
+    await enrichImportBatch(supabase, {
+      workspaceId: membership.workspace_id,
+      batchId: batch.id,
+      userId: user.id,
+      rows,
+    });
+  } catch {
+    // Existing leads and payments stay intact even if opportunity tables are not migrated yet.
+  }
 
   revalidatePath("/overview");
   revalidatePath("/leads");

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import {
+  isQualifiedDailyLead,
+  needsResearchQueue,
+  stillNeedsTodayCall,
+} from "@/lib/leads/today-priority";
 
 describe("today priority by status", () => {
   const today = "2026-03-18";
@@ -9,12 +13,16 @@ describe("today priority by status", () => {
     expect(stillNeedsTodayCall({ call_status: "No answer" }, today)).toBe(true);
   });
 
-  it("drops handled statuses including quote sent", () => {
+  it("keeps interested clients and quote requests", () => {
+    expect(stillNeedsTodayCall({ call_status: "Interested" }, today)).toBe(true);
+    expect(stillNeedsTodayCall({ call_status: "Quote requested" }, today)).toBe(true);
+  });
+
+  it("drops closed, opted-out and quote-sent without a due follow-up", () => {
     expect(stillNeedsTodayCall({ call_status: "Quote sent" }, today)).toBe(false);
-    expect(stillNeedsTodayCall({ call_status: "Quote requested" }, today)).toBe(false);
-    expect(stillNeedsTodayCall({ call_status: "Interested" }, today)).toBe(false);
     expect(stillNeedsTodayCall({ call_status: "Won" }, today)).toBe(false);
     expect(stillNeedsTodayCall({ call_status: "Lost" }, today)).toBe(false);
+    expect(stillNeedsTodayCall({ call_status: "Not called", opted_out: true }, today)).toBe(false);
   });
 
   it("drops leads already called today", () => {
@@ -33,5 +41,22 @@ describe("today priority by status", () => {
         today,
       ),
     ).toBe(true);
+  });
+
+  it("puts unverified maintenance leads in the research queue", () => {
+    const lead = {
+      call_status: "Not called",
+      category: "Existing Business - Maintenance & Automation",
+      pipeline_family: "Managed Technology Services",
+      direct_contact_verified: false,
+    };
+    expect(needsResearchQueue(lead)).toBe(true);
+    expect(isQualifiedDailyLead(lead)).toBe(false);
+  });
+
+  it("keeps classic website leads on the qualified list without a verified owner", () => {
+    const lead = { call_status: "Not called", category: "Coaching", direct_contact_verified: false };
+    expect(needsResearchQueue(lead)).toBe(false);
+    expect(isQualifiedDailyLead(lead)).toBe(true);
   });
 });

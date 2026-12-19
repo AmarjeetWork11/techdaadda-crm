@@ -2,7 +2,7 @@ import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { DEFAULT_PAGE_SIZE, DELETED_LEAD_RETENTION_DAYS } from "@/lib/leads/constants";
 import { prioritySortKey, salesListStatusRank } from "@/lib/leads/status";
-import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { isQualifiedDailyLead } from "@/lib/leads/today-priority";
 import { istDayRange, todayIST } from "@/lib/utils/dates";
 import type {
   DashboardKpis,
@@ -233,25 +233,43 @@ export async function getPriorityLeads(
   assignedTo?: string,
 ) {
   const supabase = await createClient();
-  const today = todayIST();
   let query = supabase
     .from("leads")
     .select(
-      "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, last_call_at, updated_at, version, category",
+      "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, last_call_at, updated_at, version, category, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, qualification_status",
     )
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
-    .in("call_status", ["Not called", "No answer", "Follow-up"])
+    .in("call_status", ["Not called", "No answer", "Follow-up", "Interested", "Quote requested"])
     .order("updated_at", { ascending: false })
     .limit(800);
   if (assignedTo) query = query.eq("assigned_to", assignedTo);
 
-  const { data, error } = await query;
+  const { data, error: queryError } = await query;
+  let error = queryError;
+  let rows = (data ?? []) as Lead[];
+  if (error && /opted_out|direct_contact_verified|pipeline_family|qualification_status/i.test(error.message)) {
+    let fallback = supabase
+      .from("leads")
+      .select(
+        "id, business_name, city_state, location, starting_price_inr, public_phone, call_status, assigned_to, source_caller, next_followup_at, last_call_at, updated_at, version, category",
+      )
+      .eq("workspace_id", workspaceId)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .in("call_status", ["Not called", "No answer", "Follow-up", "Interested", "Quote requested"])
+      .order("updated_at", { ascending: false })
+      .limit(800);
+    if (assignedTo) fallback = fallback.eq("assigned_to", assignedTo);
+    const retry = await fallback;
+    rows = (retry.data ?? []) as Lead[];
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
 
-  const leads = ((data ?? []) as Lead[])
-    .filter((l) => stillNeedsTodayCall(l, today))
+  const leads = rows
+    .filter((l) => isQualifiedDailyLead(l))
     .sort((a, b) => {
       const ka = prioritySortKey(a.call_status, a.next_followup_at);
       const kb = prioritySortKey(b.call_status, b.next_followup_at);

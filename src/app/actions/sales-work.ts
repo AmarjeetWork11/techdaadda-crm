@@ -16,8 +16,9 @@ import {
 import { LOST_REASONS, outcomeRequiresLostReason } from "@/lib/leads/lost-reasons";
 import { buildDailyQueue } from "@/lib/leads/queue";
 import { calculateLeadScore, tierFromScore } from "@/lib/leads/scoring";
+import { QUALIFIED_DAILY_MAX, SECRET_NOTES_ERROR, notesContainSecrets } from "@/lib/leads/pipelines";
 import { CALL_STATUSES } from "@/lib/leads/status";
-import { stillNeedsTodayCall } from "@/lib/leads/today-priority";
+import { isQualifiedDailyLead } from "@/lib/leads/today-priority";
 import { dropLeadFromTodayQueue, syncTodayQueueWithLeadStatus } from "@/lib/leads/today-sync";
 import { createClient } from "@/lib/supabase/server";
 import { addDaysIST, todayIST } from "@/lib/utils/dates";
@@ -58,7 +59,8 @@ async function memberDailyTarget(
       .maybeSingle(),
     supabase.from("workspace_settings").select("daily_call_target").eq("workspace_id", workspaceId).maybeSingle(),
   ]);
-  return member?.daily_call_target ?? settings?.daily_call_target ?? 30;
+  const raw = member?.daily_call_target ?? settings?.daily_call_target ?? QUALIFIED_DAILY_MAX;
+  return Math.min(Math.max(1, raw), QUALIFIED_DAILY_MAX);
 }
 
 type CarryItem = {
@@ -105,19 +107,30 @@ async function loadCarryForwardItems(
 
   const pendingRows = pending ?? [];
   const pendingLeadIds = [...new Set(pendingRows.map((r) => r.lead_id as string))];
-  const leadById = new Map<
-    string,
-    { call_status: string; next_followup_at: string | null; last_call_at: string | null }
-  >();
+  const leadById = new Map<string, Lead>();
   if (pendingLeadIds.length > 0) {
-    const { data: carryLeads } = await supabase
+    const carryRes = await supabase
       .from("leads")
-      .select("id, call_status, next_followup_at, last_call_at")
+      .select(
+        "id, call_status, next_followup_at, last_call_at, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, category, qualification_status",
+      )
       .in("id", pendingLeadIds)
       .is("deleted_at", null)
       .is("archived_at", null);
-    for (const l of carryLeads ?? []) {
-      leadById.set(l.id, l);
+    if (carryRes.error && /opted_out|direct_contact_verified|pipeline_family/i.test(carryRes.error.message)) {
+      const fallback = await supabase
+        .from("leads")
+        .select("id, call_status, next_followup_at, last_call_at")
+        .in("id", pendingLeadIds)
+        .is("deleted_at", null)
+        .is("archived_at", null);
+      for (const l of fallback.data ?? []) {
+        leadById.set(l.id, l as Lead);
+      }
+    } else {
+      for (const l of carryRes.data ?? []) {
+        leadById.set(l.id, l as Lead);
+      }
     }
   }
 
@@ -126,7 +139,7 @@ async function loadCarryForwardItems(
   for (const row of pendingRows) {
     if (seen.has(row.lead_id)) continue;
     const lead = leadById.get(row.lead_id);
-    if (!lead || !stillNeedsTodayCall(lead, day)) continue;
+    if (!lead || !isQualifiedDailyLead(lead)) continue;
     seen.add(row.lead_id);
     carried.push({
       id: row.id,
@@ -174,20 +187,38 @@ async function fillQueueWithRanked(
   if (slots <= 0) return 0;
   const supabase = await createClient();
 
-  const { data: leads, error: leadsError } = await supabase
+  const leadSelect =
+    "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to, opted_out, archived_at, deleted_at, direct_contact_verified, pipeline_family, qualification_status";
+  const leadsRes = await supabase
     .from("leads")
-    .select(
-      "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to",
-    )
+    .select(leadSelect)
     .eq("workspace_id", workspaceId)
     .is("archived_at", null)
     .is("deleted_at", null)
     .or(`assigned_to.eq.${userId},assigned_to.is.null`)
     .limit(2500);
 
+  let leads = (leadsRes.data ?? []) as Lead[];
+  let leadsError = leadsRes.error;
+  if (leadsError && /opted_out|direct_contact_verified|pipeline_family|qualification_status/i.test(leadsError.message)) {
+    const fallback = await supabase
+      .from("leads")
+      .select(
+        "id, business_name, category, city_state, location, starting_price_inr, public_phone, call_status, website_status, website_url, source_url, suggested_pitch, calling_script, notes, next_followup_at, last_call_at, assigned_to",
+      )
+      .eq("workspace_id", workspaceId)
+      .is("archived_at", null)
+      .is("deleted_at", null)
+      .or(`assigned_to.eq.${userId},assigned_to.is.null`)
+      .limit(2500);
+    leads = (fallback.data ?? []) as Lead[];
+    leadsError = fallback.error;
+  }
+
   if (leadsError) throw new Error(friendlySchemaError(leadsError.message));
 
-  const ranked = buildDailyQueue((leads ?? []) as Lead[], {
+  const qualified = leads.filter((lead) => isQualifiedDailyLead(lead));
+  const ranked = buildDailyQueue(qualified, {
     userId,
     target: slots,
     today: day,
@@ -211,7 +242,7 @@ async function fillQueueWithRanked(
   if (iErr) throw new Error(friendlySchemaError(iErr.message));
 
   const toAssign = ranked
-    .map((r) => (leads ?? []).find((l) => l.id === r.leadId))
+    .map((r) => leads.find((l) => l.id === r.leadId))
     .filter((l): l is Lead => Boolean(l && !l.assigned_to));
   if (toAssign.length > 0) {
     await Promise.all(
@@ -254,7 +285,7 @@ export async function ensureTodayQueueAction(opts?: {
   if (existingErr) return { ok: false, error: friendlySchemaError(existingErr.message) };
 
   let queueId = existing?.id as string | undefined;
-  let target = existing?.target_count ?? (await memberDailyTarget(workspaceId, user.id));
+  const target = existing?.target_count ?? (await memberDailyTarget(workspaceId, user.id));
   let generated = false;
   let carriedCount = 0;
 
@@ -460,6 +491,9 @@ export async function recordCallAttemptAction(
   }
 
   const mapped = mapOutcomeToCallStatus(outcome);
+  if (notesContainSecrets(parsed.data.note)) {
+    return { ok: false, error: SECRET_NOTES_ERROR };
+  }
   const note = parsed.data.note?.trim() || null;
 
   // Auto-set callback reminders when follow-up fields left blank
@@ -694,6 +728,9 @@ export async function skipQueueLeadAction(
   const parsed = skipSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
 
+  if (!parsed.data.explanation?.trim()) {
+    return { ok: false, error: "Record a skip reason and a short explanation for every assigned priority lead" };
+  }
   if (parsed.data.reason === "Other" && !parsed.data.explanation?.trim()) {
     return { ok: false, error: "Explanation is required when reason is Other" };
   }

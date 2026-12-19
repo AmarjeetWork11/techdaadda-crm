@@ -49,6 +49,7 @@ async function TodayContent() {
       schemaMissing={Boolean(bundle.schemaMissing)}
       hotFollowups={bundle.hotFollowups ?? []}
       staleRetry={bundle.staleRetry ?? []}
+      researchQueue={bundle.researchQueue ?? []}
       whatsappTemplate={settings?.whatsapp_template || DEFAULT_WA_TEMPLATE}
       callerName={membership.display_name || "TechDaAdda"}
     />

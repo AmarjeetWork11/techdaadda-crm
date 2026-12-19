@@ -195,6 +195,13 @@ export function ImportWizard() {
               <Badge variant={preview.sharedPhones.length > 0 ? "amber" : "slate"}>
                 {preview.sharedPhones.length} shared phones
               </Badge>
+              <Badge variant={(preview.sharedDomains?.length ?? 0) > 0 ? "amber" : "slate"}>
+                {preview.sharedDomains?.length ?? 0} shared domains
+              </Badge>
+              <Badge variant={(preview.existingDuplicates?.length ?? 0) > 0 ? "amber" : "slate"}>
+                {preview.existingDuplicates?.length ?? 0} existing CRM matches
+              </Badge>
+              <Badge variant="slate">{preview.validRowCount ?? preview.totalRows} valid rows</Badge>
             </div>
 
             {preview.mapping.missingRequired.length > 0 ? (
@@ -275,6 +282,66 @@ export function ImportWizard() {
                 </Table>
               </div>
             </section>
+
+            {(preview.validationIssues?.length ?? 0) > 0 ? (
+              <section aria-label="Validation results" className="space-y-2">
+                <h3 className="text-sm font-semibold text-navy-900">Validation results</h3>
+                <ul className="space-y-1 text-sm">
+                  {preview.validationIssues.slice(0, 20).map((row) => (
+                    <li key={row.rowNumber} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5">
+                      <span className="font-medium">
+                        Row {row.rowNumber}
+                        {row.businessName ? ` · ${row.businessName}` : ""}
+                      </span>
+                      <span className="text-muted-foreground"> — {row.issues.join("; ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {(preview.existingDuplicates?.length ?? 0) > 0 ? (
+              <section aria-label="Existing CRM duplicates" className="space-y-2">
+                <h3 className="text-sm font-semibold text-navy-900">
+                  Duplicate warnings against existing CRM records
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Default import skips these rows and never overwrites existing leads or payments. Matching uses
+                  website domain, phone number and business name. New opportunities can still attach to the master
+                  business.
+                </p>
+                <ul className="space-y-1 text-sm">
+                  {preview.existingDuplicates.slice(0, 20).map((hit) => (
+                    <li key={`${hit.rowNumber}-${hit.leadId}`} className="rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5">
+                      <span className="font-medium">
+                        Row {hit.rowNumber} · {hit.businessName}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {" "}
+                        matches {hit.existingBusiness} by {hit.reason}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {(preview.sharedDomains?.length ?? 0) > 0 ? (
+              <section aria-label="Shared domains" className="space-y-2">
+                <h3 className="text-sm font-semibold text-navy-900">Domains shared by multiple rows — top 20</h3>
+                <ul className="space-y-1 text-sm">
+                  {preview.sharedDomains.slice(0, 20).map((d) => (
+                    <li key={d.domain} className="rounded-md border border-border px-3 py-1.5">
+                      <span className="font-medium">{d.domain}</span>
+                      <span className="text-muted-foreground">
+                        {" "}
+                        — rows {d.rowNumbers.join(", ")} ({d.businesses.join("; ")})
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
 
             {preview.duplicateGroups.length > 0 ? (
               <section aria-label="Duplicate groups" className="space-y-2">

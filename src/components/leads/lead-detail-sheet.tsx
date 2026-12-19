@@ -9,6 +9,13 @@ import { archiveLead, assignLead, deleteLead, updateLead } from "@/app/actions/l
 import { CallStatusBadge, PriorityBadge } from "@/components/common/lead-badges";
 import { LogCallForm } from "@/components/leads/log-call-form";
 import {
+  CredentialRefsPanel,
+  DecisionMakerPanel,
+  MaintenanceContractsPanel,
+  OpportunitiesPanel,
+  TechnicalAssessmentPanel,
+} from "@/components/leads/lead-opportunity-panels";
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -33,13 +40,31 @@ import { formatDateIST, formatDateTimeIST, toDateInputValue } from "@/lib/utils/
 import { buildWhatsAppMessage } from "@/lib/leads/whatsapp";
 import { formatPhoneDisplay, telHref, whatsAppHref } from "@/lib/utils/phone";
 import { safeHttpUrl } from "@/lib/utils/urls";
-import type { Lead, LeadActivity, Payment, Quotation } from "@/types/database";
+import type {
+  CredentialReference,
+  Lead,
+  LeadActivity,
+  LeadContact,
+  MaintenanceContract,
+  MaintenancePackage,
+  Opportunity,
+  Payment,
+  Quotation,
+  TechnicalAssessment,
+} from "@/types/database";
 
 interface LeadDetailSheetProps {
   lead: Lead;
   activities: LeadActivity[];
   quotations: Quotation[];
   payments: Payment[];
+  opportunities?: Opportunity[];
+  contacts?: LeadContact[];
+  assessment?: TechnicalAssessment | null;
+  contracts?: MaintenanceContract[];
+  packages?: MaintenancePackage[];
+  credentialRefs?: CredentialReference[];
+  schemaMissing?: boolean;
   members: Array<{ user_id: string; display_name: string; role: string }>;
   isAdmin: boolean;
   currentUserId: string;
@@ -54,8 +79,25 @@ interface LeadDetailSheetProps {
 const UNASSIGNED = "__unassigned__";
 
 export function LeadDetailSheet(props: LeadDetailSheetProps) {
-  const { lead, activities, quotations, payments, members, isAdmin, currentUserId, closeHref, onClose, onDeleted } =
-    props;
+  const {
+    lead,
+    activities,
+    quotations,
+    payments,
+    members,
+    isAdmin,
+    currentUserId,
+    closeHref,
+    onClose,
+    onDeleted,
+    opportunities = [],
+    contacts = [],
+    assessment = null,
+    contracts = [],
+    packages = [],
+    credentialRefs = [],
+    schemaMissing = false,
+  } = props;
   const router = useRouter();
   const canEdit = !lead.archived_at && (isAdmin || lead.assigned_to === currentUserId);
 
@@ -130,23 +172,45 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
           ) : null}
         </div>
 
-        <Tabs defaultValue="call" className="min-w-0">
-          <TabsList className="grid h-auto w-full grid-cols-4 gap-1 p-1">
-            <TabsTrigger value="call" className="px-1 text-xs sm:px-3 sm:text-sm">
-              Call
+        <Tabs defaultValue="overview" className="min-w-0">
+          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 p-1">
+            <TabsTrigger value="overview" className="px-2 text-xs">
+              Overview
             </TabsTrigger>
-            <TabsTrigger value="details" className="px-1 text-xs sm:px-3 sm:text-sm">
-              Details
+            <TabsTrigger value="decision" className="px-2 text-xs">
+              Decision Maker
             </TabsTrigger>
-            <TabsTrigger value="money" className="px-1 text-xs sm:px-3 sm:text-sm">
-              Money
+            <TabsTrigger value="technical" className="px-2 text-xs">
+              Technical Assessment
             </TabsTrigger>
-            <TabsTrigger value="activity" className="px-1 text-xs sm:px-3 sm:text-sm">
-              Activity
+            <TabsTrigger value="opportunities" className="px-2 text-xs">
+              Service Opportunities
+            </TabsTrigger>
+            <TabsTrigger value="call" className="px-2 text-xs">
+              Calls and Follow-ups
+            </TabsTrigger>
+            <TabsTrigger value="quotes" className="px-2 text-xs">
+              Quotations
+            </TabsTrigger>
+            <TabsTrigger value="payments" className="px-2 text-xs">
+              Payments
+            </TabsTrigger>
+            <TabsTrigger value="contracts" className="px-2 text-xs">
+              Maintenance Contracts
+            </TabsTrigger>
+            <TabsTrigger value="activity" className="px-2 text-xs">
+              Activity History
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="details" className="space-y-6">
+          {schemaMissing ? (
+            <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Run supabase/migrations/20260318000010_maintenance_opportunities.sql in Supabase to enable opportunity
+              tabs. Existing lead, quote and payment data is unchanged.
+            </p>
+          ) : null}
+
+          <TabsContent value="overview" className="space-y-6">
             <DetailsForm key={lead.version} lead={lead} disabled={!canEdit} disabledReason={editBlockReason} />
             {isAdmin ? (
               <AdminActions
@@ -171,6 +235,16 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
             </p>
           </TabsContent>
 
+          <TabsContent value="decision">
+            <DecisionMakerPanel lead={lead} contacts={contacts} disabled={!canEdit} />
+          </TabsContent>
+          <TabsContent value="technical">
+            <TechnicalAssessmentPanel lead={lead} assessment={assessment} disabled={!canEdit} />
+          </TabsContent>
+          <TabsContent value="opportunities">
+            <OpportunitiesPanel lead={lead} opportunities={opportunities} disabled={!canEdit} />
+          </TabsContent>
+
           <TabsContent value="call">
             <LogCallForm
               leadId={lead.id}
@@ -181,7 +255,7 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
             />
           </TabsContent>
 
-          <TabsContent value="money" className="space-y-5">
+          <TabsContent value="quotes" className="space-y-5">
             <Section title={`Quotations (${quotations.length})`} action={<Link href="/quotations" className="text-xs font-semibold text-accent-strong hover:underline">Manage quotes</Link>}>
               {quotations.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No quotations for this lead.</p>
@@ -207,6 +281,9 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
                 </ul>
               )}
             </Section>
+          </TabsContent>
+
+          <TabsContent value="payments" className="space-y-5">
             <Section title={`Payments (${payments.length})`} action={<Link href="/payments" className="text-xs font-semibold text-accent-strong hover:underline">Manage payments</Link>}>
               {payments.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No payments recorded for this lead.</p>
@@ -228,6 +305,11 @@ export function LeadDetailSheet(props: LeadDetailSheetProps) {
                 </ul>
               )}
             </Section>
+          </TabsContent>
+
+          <TabsContent value="contracts" className="space-y-5">
+            <MaintenanceContractsPanel lead={lead} contracts={contracts} packages={packages} disabled={!canEdit} />
+            <CredentialRefsPanel leadId={lead.id} refs={credentialRefs} isAdmin={isAdmin} />
           </TabsContent>
 
           <TabsContent value="activity">

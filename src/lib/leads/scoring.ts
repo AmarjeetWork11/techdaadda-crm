@@ -221,7 +221,7 @@ export function queueBucketRank(lead: ScoreableLead, today: string = todayIST())
     return 7; // low
   }
   if (status === "No answer") return 5; // retry
-  if (status === "Follow-up") return 3;
+  if (status === "Follow-up" || status === "Interested" || status === "Quote requested") return 3;
   return 8;
 }
 

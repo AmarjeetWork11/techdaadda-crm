@@ -18,7 +18,7 @@ export interface RankedQueueItem {
 const BUCKET_LABEL: Record<number, string> = {
   1: "Overdue follow-up",
   2: "Follow-up due today",
-  3: "Interested / active pipeline",
+  3: "Interested / quote request / follow-up",
   4: "High-priority not contacted",
   5: "Retry — no answer",
   6: "Medium-priority fresh",

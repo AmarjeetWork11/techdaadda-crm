@@ -105,6 +105,139 @@ export interface Lead {
   followup_completed_at: string | null;
   followup_completed_by: string | null;
   lost_reason: string | null;
+  website_domain?: string | null;
+  business_email?: string | null;
+  pipeline_family?: string | null;
+  opted_out?: boolean | null;
+  direct_contact_verified?: boolean | null;
+  qualification_status?: string | null;
+}
+
+export type OpportunityStatus = "open" | "qualified" | "quoted" | "won" | "lost" | "opted_out";
+
+export interface Opportunity {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  pipeline_type: string;
+  title: string;
+  status: OpportunityStatus;
+  indicative_monthly_inr: number | null;
+  indicative_one_time_inr: number | null;
+  estimated_mrr_inr: number | null;
+  confirmed_pain: boolean;
+  assigned_to: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LeadContact {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  full_name: string | null;
+  designation: string | null;
+  classification: string;
+  phone: string | null;
+  email: string | null;
+  preferred_channel: string | null;
+  contact_source: string | null;
+  contact_source_url: string | null;
+  verification_date: string | null;
+  direct_contact_verified: boolean;
+  notes: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TechnicalAssessment {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  website_url: string | null;
+  app_url: string | null;
+  existing_technology: string | null;
+  technology_verified: boolean;
+  hosting_provider: string | null;
+  maintenance_provider: string | null;
+  confirmed_problems: string | null;
+  unconfirmed_signals: string | null;
+  automation_opportunities: string | null;
+  public_research_evidence: string | null;
+  evidence_source_url: string | null;
+  research_date: string | null;
+  monthly_order_volume: string | null;
+  development_budget_inr: number | null;
+  audit_status: "not_authorized" | "requested" | "authorized" | "completed";
+  existing_vendor: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MaintenancePackage {
+  id: string;
+  workspace_id: string;
+  name: string;
+  monthly_amount_inr: number;
+  included_hours: number;
+  extra_hour_inr: number;
+  service_scope: string | null;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface MaintenanceContract {
+  id: string;
+  workspace_id: string;
+  lead_id: string;
+  opportunity_id: string | null;
+  package_id: string | null;
+  package_name: string;
+  monthly_amount_inr: number;
+  included_hours: number;
+  extra_hour_inr: number;
+  consumed_hours: number;
+  service_scope: string | null;
+  start_date: string;
+  end_date: string | null;
+  next_invoice_date: string | null;
+  renewal_date: string | null;
+  payment_status: "due" | "paid" | "overdue" | "cancelled";
+  assigned_engineer: string | null;
+  response_sla: string | null;
+  hosting_separate: boolean;
+  status: "active" | "paused" | "expired" | "cancelled";
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MaintenanceHourLog {
+  id: string;
+  workspace_id: string;
+  contract_id: string;
+  hours: number;
+  note: string | null;
+  logged_by: string | null;
+  logged_at: string;
+}
+
+export interface CredentialReference {
+  id: string;
+  workspace_id: string;
+  lead_id: string | null;
+  label: string;
+  vault_ref: string;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface DailyCallQueue {

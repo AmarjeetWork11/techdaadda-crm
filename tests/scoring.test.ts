@@ -121,7 +121,7 @@ describe("daily queue builder", () => {
     expect(ranked).toHaveLength(0);
   });
 
-  it("excludes handled statuses such as quote sent and interested", () => {
+  it("keeps interested leads and excludes quote sent without a due follow-up", () => {
     const ranked = buildDailyQueue(
       [
         {
@@ -145,6 +145,6 @@ describe("daily queue builder", () => {
       ],
       { userId: "u1", target: 10, today: "2026-03-18" },
     );
-    expect(ranked.map((r) => r.leadId)).toEqual(["fresh"]);
+    expect(ranked.map((r) => r.leadId)).toEqual(["interested", "fresh"]);
   });
 });
